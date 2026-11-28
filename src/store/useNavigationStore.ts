@@ -18,7 +18,16 @@ export const PORTAL_HOME: Record<PortalRole, AppRoute> = {
 /** Au-delà, les entrées les plus anciennes sont oubliées, comme dans un navigateur. */
 export const MAX_HISTORY_ENTRIES = 50;
 
-export type ViewMode = 'landing' | 'login' | 'register' | 'pending_activation' | 'set_password' | 'app' | 'admin_console';
+export type ViewMode =
+  | 'landing'
+  | 'login'
+  | 'register'
+  | 'forgot_password'
+  | 'reset_password'
+  | 'pending_activation'
+  | 'set_password'
+  | 'app'
+  | 'admin_console';
 
 export const PORTAL_ROUTES: Record<PortalRole, AppRoute[]> = {
   directeur: ['dashboard', 'eleves', 'declarations_absence', 'echeances', 'paiements_attente', 'relances', 'rapports', 'config'],
@@ -50,6 +59,7 @@ interface NavigationState {
   setViewMode: (mode: ViewMode) => void;
   navigateToLogin: () => void;
   navigateToRegister: () => void;
+  navigateToForgotPassword: () => void;
   navigateToPendingActivation: () => void;
   navigateToSetPassword: () => void;
   navigateToAdminConsole: () => void;
@@ -92,6 +102,7 @@ export const useNavigationStore = create<NavigationState>((set) => ({
 
   navigateToLogin: () => set({ viewMode: 'login', isMobileMenuOpen: false }),
   navigateToRegister: () => set({ viewMode: 'register', isMobileMenuOpen: false }),
+  navigateToForgotPassword: () => set({ viewMode: 'forgot_password', isMobileMenuOpen: false }),
   navigateToPendingActivation: () => set({ viewMode: 'pending_activation', isMobileMenuOpen: false }),
   navigateToSetPassword: () => set({ viewMode: 'set_password', isMobileMenuOpen: false }),
   navigateToAdminConsole: () => set({ viewMode: 'admin_console', isMobileMenuOpen: false }),

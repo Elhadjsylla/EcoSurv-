@@ -12,6 +12,8 @@ export const ROUTE_TO_PATH: Record<string, string> = {
   landing: '/',
   login: '/login',
   register: '/register',
+  forgot_password: '/mot-de-passe-oublie',
+  reset_password: '/reset-password',
   pending_activation: '/activation',
   set_password: '/set-password',
   admin_console: '/admin',
@@ -55,6 +57,8 @@ export function parsePath(pathname: string): RouteMatch {
   if (clean === '/' || clean === '/landing') return { viewMode: 'landing' };
   if (clean === '/login' || clean === '/connexion') return { viewMode: 'login' };
   if (clean === '/register' || clean === '/inscription') return { viewMode: 'register' };
+  if (clean === '/mot-de-passe-oublie') return { viewMode: 'forgot_password' };
+  if (clean === '/reset-password') return { viewMode: 'reset_password' };
   if (clean === '/activation' || clean === '/pending_activation') return { viewMode: 'pending_activation' };
   if (clean === '/set-password' || clean === '/reinitialisation') return { viewMode: 'set_password' };
   if (clean === '/admin' || clean === '/super-admin' || clean === '/super_admin') return { viewMode: 'admin_console' };
