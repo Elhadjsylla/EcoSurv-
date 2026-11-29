@@ -9,7 +9,6 @@ import { useEcoleStore } from '../store/useEcoleStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { supabase } from '../lib/supabase';
 import { parseEdgeFunctionError } from '../lib/functionsHelper';
-import { TestActivationLinkBanner } from '../components/ui/TestActivationLinkBanner';
 import {
   StaffMember,
   RoleUtilisateur,
@@ -517,7 +516,6 @@ export const ConfigPage: React.FC = () => {
   const [staffPhoneError, setStaffPhoneError] = useState<string | null>(null);
   const [newRole, setNewRole] = useState<RoleUtilisateur>('enseignant');
   const [newClasse, setNewClasse] = useState('');
-  const [testStaffActionLink, setTestStaffActionLink] = useState<{ label: string; link: string } | null>(null);
 
   useEffect(() => {
     if (!newClasse && activeClasses.length > 0) {
@@ -635,10 +633,6 @@ export const ConfigPage: React.FC = () => {
           classe_assignee: newRole === 'enseignant' ? newClasse : undefined,
         },
       });
-
-      if (data?.actionLink) {
-        setTestStaffActionLink({ label: `Invitation ${newPrenom} ${newNom}`, link: data.actionLink });
-      }
 
       if (error) {
         const errorMsg = await parseEdgeFunctionError(error, "Erreur lors de l'envoi de l'invitation.");
@@ -767,10 +761,6 @@ export const ConfigPage: React.FC = () => {
         },
       });
 
-      if (data?.actionLink) {
-        setTestStaffActionLink({ label: `Réinitialisation mot de passe (${member.email})`, link: data.actionLink });
-      }
-
       if (error || (data && !data.success)) {
         const errorMsg = error ? await parseEdgeFunctionError(error, "Échec de l'envoi du lien.") : (data?.error || "Échec de l'envoi du lien.");
         showToast(`Erreur: ${errorMsg}`);
@@ -809,7 +799,7 @@ export const ConfigPage: React.FC = () => {
         const errorMsg = error ? await parseEdgeFunctionError(error, 'Échec du changement de statut.') : (data?.error || 'Échec du changement de statut.');
         showToast(`Erreur: ${errorMsg}`);
       } else {
-        const actionLabel = member.actif ? 'désactivé (sessions coupées immédiatement)' : 'réactivé';
+        const actionLabel = member.actif ? 'désactivé (connexion bloquée)' : 'réactivé';
         showToast(`✓ Compte de ${member.prenom} ${member.nom} ${actionLabel}.`);
         await fetchStaff();
       }
@@ -1366,23 +1356,6 @@ export const ConfigPage: React.FC = () => {
           </>
         )}
       </Card>
-
-      {/* Test Link Banner (Mode Diagnostic/Dev Uniquement) */}
-      {testStaffActionLink && (
-        <div className="relative animate-in fade-in">
-          <TestActivationLinkBanner
-            actionLink={testStaffActionLink.link}
-            title={`Lien de secours généré (Mode Test) — ${testStaffActionLink.label}`}
-          />
-          <button
-            type="button"
-            onClick={() => setTestStaffActionLink(null)}
-            className="absolute top-3 right-3 text-amber-800 dark:text-amber-200 hover:text-amber-950 dark:hover:text-white text-xs font-bold px-2 py-0.5 rounded bg-amber-200/60 dark:bg-amber-900/40"
-          >
-            Fermer
-          </button>
-        </div>
-      )}
 
       {/* Staff Directory Table */}
       <div

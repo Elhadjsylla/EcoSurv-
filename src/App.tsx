@@ -521,6 +521,15 @@ export function AppContent() {
           }
         }
         navigate(match.route);
+      } else if (match.viewMode === 'admin_console') {
+        // Console réservée au super_admin : sinon retour au portail du compte, ou à la connexion sans session.
+        if (currentProfile?.role === 'super_admin') {
+          setViewMode('admin_console');
+        } else if (currentProfile) {
+          useNavigationStore.getState().navigateToUserPortal(currentProfile.role);
+        } else {
+          setViewMode('login');
+        }
       } else {
         setViewMode(match.viewMode);
       }
@@ -751,7 +760,7 @@ export function AppContent() {
     return <DesignPreviewPage />;
   }
 
-  if (window.location.hash === '#demo-adaptive-table') {
+  if (import.meta.env.DEV && window.location.hash === '#demo-adaptive-table') {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white p-4">
         <AdaptiveTableDemo />

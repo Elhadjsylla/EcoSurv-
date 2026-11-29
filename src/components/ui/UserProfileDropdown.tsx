@@ -50,6 +50,8 @@ export const UserProfileDropdown: React.FC<UserProfileDropdownProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const { theme, toggleTheme } = useThemeStore();
   const ecole = useAuthStore((s) => s.ecole);
+  // Rôle réel du compte connecté (pas le portail simulé) : la gestion du personnel est réservée au directeur.
+  const isDirecteur = useAuthStore((s) => s.profile?.role) === 'directeur';
   const unreadCount = useNotificationsStore((s) => s.unreadCount());
   const { reduce } = useMotionPrefs();
 
@@ -176,19 +178,21 @@ export const UserProfileDropdown: React.FC<UserProfileDropdownProps> = ({
 
           {/* Action Links */}
           <div className="text-xs space-y-1 border-t border-default pt-3">
-            <button
-              type="button"
-              onClick={() => {
-                if (onNavigateTab) onNavigateTab('config');
-                onClose();
-              }}
-              role="menuitem"
-              className={rowClass}
-            >
-              <span className={iconCol}><Users className="h-4 w-4" /></span>
-              <span className="flex-1 min-w-0 truncate">Gérer les accès & Personnel</span>
-              <span className={iconCol}><ChevronRight className="h-4 w-4" /></span>
-            </button>
+            {isDirecteur && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNavigateTab) onNavigateTab('config');
+                  onClose();
+                }}
+                role="menuitem"
+                className={rowClass}
+              >
+                <span className={iconCol}><Users className="h-4 w-4" /></span>
+                <span className="flex-1 min-w-0 truncate">Gérer les accès & Personnel</span>
+                <span className={iconCol}><ChevronRight className="h-4 w-4" /></span>
+              </button>
+            )}
 
             <button
               type="button"

@@ -149,7 +149,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onReturnToLanding }) => {
 
       if (authError) {
         const msg = authError.message.toLowerCase();
-        if (msg.includes('api key') || msg.includes('fetch') || msg.includes('network')) {
+        if (authError.code === 'user_banned') {
+          // Compte bloqué lors de sa désactivation par la direction (manage-staff-member).
+          setError('Votre compte est actuellement désactivé. Contactez la direction de votre établissement.');
+        } else if (msg.includes('api key') || msg.includes('fetch') || msg.includes('network')) {
           setError('Impossible de joindre le serveur. Vérifiez votre connexion internet.');
         } else if (msg.includes('invalid') || authError.status === 400) {
           setError('Email ou mot de passe incorrect.');
@@ -198,7 +201,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onReturnToLanding }) => {
       // Si super_admin : accès direct à la Console Super Admin (style Sama Boutik)
       if (profile.role === 'super_admin') {
         useAuthStore.getState().setProfile(profile as UserProfile);
-        logLoginSuccess(profile.email || authData.user.email || 'superadmin@ecosurv.mr', 'super_admin', {
+        logLoginSuccess(profile.email || authData.user.email || null, 'super_admin', {
           nom: `${profile.prenom} ${profile.nom}`,
         });
         useNavigationStore.getState().navigateToAdminConsole();

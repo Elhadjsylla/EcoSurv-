@@ -4,7 +4,7 @@ export interface AuditEventParams {
   actionType: string;
   targetId?: string;
   metadata?: Record<string, any>;
-  actorEmail?: string;
+  actorEmail?: string | null;
 }
 
 /**
@@ -18,7 +18,8 @@ export async function logAuditEvent(params: AuditEventParams): Promise<void> {
     await supabase.from('audit_logs').insert([
       {
         actor_id: user?.id || null,
-        actor_email: params.actorEmail || user?.email || 'superadmin@ecosurv.mr',
+        // Aucune adresse inventée : sans email connu, la colonne (TEXT, nullable) reste vide.
+        actor_email: params.actorEmail || user?.email || null,
         action_type: params.actionType,
         target_id: params.targetId || null,
         metadata: params.metadata || {},
@@ -34,7 +35,7 @@ export async function logAuditEvent(params: AuditEventParams): Promise<void> {
  * Journalise une connexion réussie d'un Super Admin ou utilisateur
  */
 export async function logLoginSuccess(
-  userEmail: string,
+  userEmail: string | null | undefined,
   role: string = 'super_admin',
   metadata: Record<string, any> = {}
 ): Promise<void> {

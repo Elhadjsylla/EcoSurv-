@@ -21,7 +21,6 @@ import {
   PHONE_INVALID_MESSAGE,
   PHONE_REQUIRED_MESSAGE,
 } from '../../lib/phone';
-import { TestActivationLinkBanner } from '../ui/TestActivationLinkBanner';
 import { X, UserPlus, ShieldAlert, CheckCircle, Loader2, HeartHandshake, AlertTriangle, Info } from 'lucide-react';
 
 // Schéma Zod de validation stricte pour l'inscription d'un élève
@@ -117,7 +116,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
   const [birthDateError, setBirthDateError] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
   const [isEnrolling, setIsEnrolling] = useState(false);
-  const [createdParentLink, setCreatedParentLink] = useState<string | null>(null);
   const [parentInviteNotice, setParentInviteNotice] = useState<string | null>(null);
   const [echeancesNotice, setEcheancesNotice] = useState<{
     type: 'warning' | 'info';
@@ -158,7 +156,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
       });
     }
     setIsSuccess(false);
-    setCreatedParentLink(null);
     setParentInviteNotice(null);
     setEcheancesNotice(null);
     setErrors({});
@@ -222,12 +219,18 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
     const validData = result.data;
     const authProfile = useAuthStore.getState().profile;
 
+    // Sans école rattachée au compte, rien n'est enregistré : pas de fiche affichée comme réussie.
+    if (!authProfile?.ecole_id) {
+      setErrors({ submit: 'Établissement introuvable pour ce compte. Reconnectez-vous puis réessayez.' });
+      return;
+    }
+    const ecoleId: string = authProfile.ecole_id;
+
     const newId = eleveToEdit?.id || `el-${Date.now().toString().slice(-6)}`;
     const realMatricule = eleveToEdit?.matricule || `MAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
     let finalEleveId = newId;
     let inviteNotice = '';
-    let testActionLink: string | null = null;
     let localEcheancesNotice: { type: 'warning' | 'info'; message: string } | null = null;
 
     setIsEnrolling(true);
@@ -292,9 +295,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
                 },
               });
 
-              if (inviteRes?.actionLink) {
-                testActionLink = inviteRes.actionLink;
-              }
               if (inviteRes?.isExistingParent) {
                 inviteNotice = inviteRes.message || "Compte parent existant, enfant rattaché.";
               } else if (inviteRes?.message) {
@@ -400,9 +400,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
                 },
               });
 
-              if (inviteRes?.actionLink) {
-                testActionLink = inviteRes.actionLink;
-              }
               if (inviteRes?.isExistingParent) {
                 inviteNotice = inviteRes.message || "Compte parent existant, enfant rattaché.";
               } else if (inviteRes?.message) {
@@ -430,7 +427,7 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
 
     const savedEleve: EleveWithStats = {
       id: finalEleveId,
-      ecole_id: authProfile?.ecole_id || 'ecole-active',
+      ecole_id: ecoleId,
       matricule: realMatricule,
       nom: validData.nom.trim().toUpperCase(),
       prenom: validData.prenom.trim(),
@@ -456,7 +453,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
     };
 
     setEnrolledEleve(savedEleve);
-    setCreatedParentLink(testActionLink);
     setParentInviteNotice(inviteNotice);
     setEcheancesNotice(localEcheancesNotice);
     setIsEnrolling(false);
@@ -539,14 +535,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
               </div>
             )}
 
-            {createdParentLink && (
-              <TestActivationLinkBanner
-                actionLink={createdParentLink}
-                title="Lien d'activation Espace Famille (mode test)"
-                className="max-w-lg mx-auto"
-              />
-            )}
-
             <div className="pt-3 flex justify-center">
               <Button
                 variant="primary"
@@ -559,7 +547,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
                     }
                   }
                   setIsSuccess(false);
-                  setCreatedParentLink(null);
                   setParentInviteNotice(null);
                   setEcheancesNotice(null);
                   onClose();

@@ -9,12 +9,35 @@ import { AdminAuditPage } from './AdminAuditPage';
 import { supabase } from '../../lib/supabase';
 import { Logo } from '../../components/ui/Logo';
 import { useThemeStore } from '../../store/useThemeStore';
+import { useAuthStore } from '../../store/useAuthStore';
+import { useNavigationStore } from '../../store/useNavigationStore';
 
 interface SuperAdminConsoleProps {
   onReturnToLanding?: () => void;
 }
 
-export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onReturnToLanding }) => {
+/**
+ * Garde : la console n'est montée que pour un profil super_admin. Sinon, rien n'est affiché ni chargé,
+ * et l'utilisateur est renvoyé vers son portail (ou vers la connexion sans session).
+ * Les données restent de toute façon protégées par la RLS côté base.
+ */
+export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = (props) => {
+  const role = useAuthStore((s) => s.profile?.role);
+
+  useEffect(() => {
+    if (role === 'super_admin') return;
+    if (role) {
+      useNavigationStore.getState().navigateToUserPortal(role);
+    } else {
+      useNavigationStore.getState().navigateToLogin();
+    }
+  }, [role]);
+
+  if (role !== 'super_admin') return null;
+  return <SuperAdminConsoleContent {...props} />;
+};
+
+const SuperAdminConsoleContent: React.FC<SuperAdminConsoleProps> = ({ onReturnToLanding }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [ecoles, setEcoles] = useState<AdminEcoleItem[]>([]);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
