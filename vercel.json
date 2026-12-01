@@ -7,6 +7,31 @@
   ],
   "headers": [
     {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=()"
+        },
+        {
+          "key": "Content-Security-Policy-Report-Only",
+          "value": "default-src 'self'; script-src 'self' 'sha256-jXHS09/rjzCH8b9ooft2R4HubDdOZDHc/6aV+pmWeXE=' 'sha256-oquAz2XzkGlgguri2hF9ACrO+ggEWR16/owQfVOobJE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://ixjypwtxvgahzwqzxycv.supabase.co; font-src 'self'; connect-src 'self' https://ixjypwtxvgahzwqzxycv.supabase.co wss://ixjypwtxvgahzwqzxycv.supabase.co; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+        }
+      ]
+    },
+    {
       "source": "/landing",
       "headers": [
         {
