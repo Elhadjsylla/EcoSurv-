@@ -35,8 +35,15 @@ import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { PendingActivationScreen } from './pages/PendingActivationScreen';
+import { AbonnementPage } from './pages/AbonnementPage';
+import { AbonnementExpireScreen } from './components/abonnement/AbonnementExpireScreen';
+import { useAbonnementSync } from './hooks/useAbonnementSync';
+import { useAbonnementStore } from './store/useAbonnementStore';
+import { accesCoupe } from './lib/abonnement';
 import { SuperAdminConsole } from './pages/admin/SuperAdminConsole';
 import { SetPasswordPage } from './pages/SetPasswordPage';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { AdaptiveTableDemo } from './components/ui/AdaptiveTableDemo';
 import { DesignPreviewPage } from './pages/dev/DesignPreviewPage';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
@@ -47,6 +54,10 @@ import { parsePath, getPathForState, getLegalSlug } from './lib/router';
 import { LegalPage } from './pages/LegalPage';
 import { PORTAL_HOME, isRouteAllowedForRole } from './store/useNavigationStore';
 import type { UserRole, PortalRole, UserProfile } from './store/useAuthStore';
+
+/** Page de réinitialisation du mot de passe (lien reçu par email) : elle gère elle-même la session de récupération. */
+const isResetPasswordPath = (): boolean =>
+  (window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/') === '/reset-password';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -85,6 +96,12 @@ export function AppContent() {
   const isRealAccount = Boolean(authProfile?.ecole_id && authProfile.ecole_id !== 'ecole-demo');
   const allowSimulation = authProfile?.role === 'directeur' && isRoleSimulatorAllowed(isRealAccount);
 
+  // État d'abonnement : lu sans bloquer l'affichage, puis tenu à jour (retour sur l'onglet, toutes les 5 minutes).
+  // Il ne dépend que de mon_abonnement() : l'interface se comporte pareil avant et après le blocage côté base.
+  useAbonnementSync();
+  const abonnement = useAbonnementStore((s) => s.abonnement);
+  const abonnementCoupe = Boolean(authProfile && authProfile.role !== 'super_admin' && accesCoupe(abonnement));
+
   // État propre au portail Directeur
   const [elevesStatutFilter, setElevesStatutFilter] = useState<string>('all');
 
@@ -101,7 +118,7 @@ export function AppContent() {
   // portail. Fait dans un effet : mettre à jour le store pendant le rendu
   // déclenchait « Cannot update a component (AppContent) while rendering ».
   useEffect(() => {
-    if (viewMode === 'login' && authProfile) {
+    if ((viewMode === 'login' || viewMode === 'forgot_password') && authProfile) {
       useNavigationStore.getState().navigateToUserPortal(authProfile.role);
     }
   }, [viewMode, authProfile]);
@@ -132,6 +149,14 @@ export function AppContent() {
         // Pages légales publiques : aucune résolution de session ni redirection.
         if (getLegalSlug(window.location.pathname)) {
           useAuthStore.getState().setLoading(false);
+          return;
+        }
+
+        // Réinitialisation du mot de passe : la page lit elle-même la session de récupération.
+        // Aucun chargement de profil, aucune redirection vers /set-password ni vers un portail.
+        if (isResetPasswordPath()) {
+          useAuthStore.getState().setLoading(false);
+          useNavigationStore.getState().setViewMode('reset_password');
           return;
         }
 
@@ -216,6 +241,12 @@ export function AppContent() {
         // Profil actif
         useAuthStore.getState().setUser(session.user);
         useAuthStore.getState().setProfile(profile as UserProfile);
+
+        // État d'abonnement : lecture en arrière-plan, sans bloquer le chargement. Il ne dépend que de mon_abonnement()
+        // (lisible même quand l'accès aux données est coupé), jamais du rôle calculé par la base.
+        if (profile.role !== 'super_admin' && profile.ecole_id) {
+          void useAbonnementStore.getState().refresh({ force: true });
+        }
 
         // Charger l'école
         if (profile.ecole_id) {
@@ -334,6 +365,10 @@ export function AppContent() {
 
       // Pages légales publiques : les événements d'authentification ne doivent pas rediriger.
       if (getLegalSlug(window.location.pathname)) return;
+
+      // Réinitialisation du mot de passe : la page gère la session de récupération ; seule la
+      // déconnexion (après le changement) suit le traitement normal (retour à la connexion).
+      if (isResetPasswordPath() && event !== 'SIGNED_OUT') return;
 
       // Conserver la logique PASSWORD_RECOVERY telle quelle
       if (event === 'PASSWORD_RECOVERY') {
@@ -488,7 +523,7 @@ export function AppContent() {
       const match = parsePath(window.location.pathname);
       const currentProfile = useAuthStore.getState().profile;
       // Avec une session, ni la connexion ni l'inscription ne s'affichent : retour vers l'espace de l'utilisateur.
-      if ((match.viewMode === 'login' || match.viewMode === 'register') && currentProfile) {
+      if ((match.viewMode === 'login' || match.viewMode === 'register' || match.viewMode === 'forgot_password') && currentProfile) {
         useNavigationStore.getState().navigateToUserPortal(currentProfile.role);
       } else if (match.viewMode === 'app' && match.route) {
         if (currentProfile && currentProfile.role !== 'super_admin') {
@@ -503,6 +538,15 @@ export function AppContent() {
           }
         }
         navigate(match.route);
+      } else if (match.viewMode === 'admin_console') {
+        // Console réservée au super_admin : sinon retour au portail du compte, ou à la connexion sans session.
+        if (currentProfile?.role === 'super_admin') {
+          setViewMode('admin_console');
+        } else if (currentProfile) {
+          useNavigationStore.getState().navigateToUserPortal(currentProfile.role);
+        } else {
+          setViewMode('login');
+        }
       } else {
         setViewMode(match.viewMode);
       }
@@ -511,6 +555,13 @@ export function AppContent() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, [navigate, setViewMode]);
+
+  // Abonnement expiré ou suspendu : le directeur est ramené sur la page Abonnement (une seule fois par changement
+  // d'écran, sans boucle : la page est déjà l'écran courant ensuite). Les autres rôles voient l'écran d'expiration.
+  useEffect(() => {
+    if (!abonnementCoupe || authProfile?.role !== 'directeur' || viewMode !== 'app') return;
+    if (currentRoute !== 'abonnement') navigate('abonnement');
+  }, [abonnementCoupe, authProfile?.role, viewMode, currentRoute, navigate]);
 
   // Sécurité et cloisonnement :
   // - Si le simulateur n'est pas autorisé pour ce compte, le portail DOIT rester strictement égal au rôle d'origine.
@@ -620,6 +671,8 @@ export function AppContent() {
         return <RapportsPage />;
       case 'config':
         return <ConfigPage />;
+      case 'abonnement':
+        return <AbonnementPage />;
       default:
         return <DirectorDashboard onNavigateToEleves={handleNavigateToElevesWithFilter} />;
     }
@@ -733,7 +786,7 @@ export function AppContent() {
     return <DesignPreviewPage />;
   }
 
-  if (window.location.hash === '#demo-adaptive-table') {
+  if (import.meta.env.DEV && window.location.hash === '#demo-adaptive-table') {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white p-4">
         <AdaptiveTableDemo />
@@ -781,6 +834,24 @@ export function AppContent() {
     );
   }
 
+  if (viewMode === 'forgot_password') {
+    // Déjà connecté : la redirection vers le portail est faite par l'effet dédié plus haut
+    if (authProfile) return null;
+    return (
+      <div key="forgot-password-page" className="animate-page-enter">
+        <ForgotPasswordPage />
+      </div>
+    );
+  }
+
+  if (viewMode === 'reset_password') {
+    return (
+      <div key="reset-password-page" className="animate-page-enter">
+        <ResetPasswordPage />
+      </div>
+    );
+  }
+
   if (viewMode === 'pending_activation') {
     return (
       <div key="pending-activation-page" className="animate-page-enter">
@@ -810,6 +881,36 @@ export function AppContent() {
   // Pour un profil caissier, enseignant ou parent, le portail visible ne peut JAMAIS dépasser ce que ce rôle autorise.
   const realUserRole = (authProfile && authProfile.role !== 'super_admin') ? (authProfile.role as PortalRole) : userRole;
   const effectiveRole: PortalRole = (realUserRole !== 'directeur') ? realUserRole : currentRole;
+
+  // Abonnement expiré ou suspendu.
+  if (abonnementCoupe) {
+    if (realUserRole !== 'directeur') {
+      return (
+        <div key="abonnement-expire" className="animate-page-enter">
+          <AbonnementExpireScreen />
+        </div>
+      );
+    }
+    // Directeur : uniquement la page Abonnement (sans barre latérale), avec le menu de profil pour se déconnecter.
+    return (
+      <div key="abonnement-directeur" className="flex h-screen overflow-hidden bg-slate-50 dark:bg-slate-950 font-['Plus_Jakarta_Sans',sans-serif] text-slate-900 dark:text-slate-100 antialiased animate-page-enter">
+        {renderNotice()}
+        <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+          <Header
+            currentRole="directeur"
+            onNavigateTab={() => {}}
+            onReturnToLanding={() => setViewMode('landing')}
+            hideNavigation
+          />
+          <main className="flex-1 overflow-y-auto overflow-x-hidden">
+            <ErrorBoundary name="Abonnement">
+              <AbonnementPage />
+            </ErrorBoundary>
+          </main>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div key="app-view" className="flex h-screen overflow-hidden bg-slate-50 dark:bg-slate-950 font-['Plus_Jakarta_Sans',sans-serif] text-slate-900 dark:text-slate-100 antialiased animate-page-enter">

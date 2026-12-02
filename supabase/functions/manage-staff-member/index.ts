@@ -1,11 +1,16 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import {
+  ACCES_REFUSE,
+  classeExiste,
+  escapeHtml,
+  origineAutorisee,
+  repondre,
+  repondrePreVol,
+  verifierAppelant,
+} from "../_shared/securite.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+const LOG = "[manage-staff-member]";
 
 interface ManageStaffRequest {
   action: "reset_password" | "update_member" | "toggle_active";
@@ -16,32 +21,23 @@ interface ManageStaffRequest {
   role?: "enseignant" | "caissier";
   classe_assignee?: string;
   actif?: boolean;
-  redirect_to?: string;
 }
 
 // Expéditeur : variable d'environnement RESEND_FROM, avec le domaine de test Resend seulement si elle est absente.
 const RESEND_FROM = (Deno.env.get("RESEND_FROM") || "").trim() || "EcoSurv <onboarding@resend.dev>";
 
-function escapeHtml(str: string | null | undefined): string {
-  if (!str) return "";
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
+const MESSAGE_ERREUR_INTERNE = "Erreur interne du serveur. Réessayez plus tard.";
+
+/** Blocage d'un compte désactivé : environ 100 ans. 'none' lève le blocage. */
+const DUREE_BLOCAGE = "876000h";
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return repondrePreVol(req);
   }
 
   if (req.method !== "POST") {
-    return new Response(
-      JSON.stringify({ error: "Méthode non autorisée" }),
-      { status: 405, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    return repondre(req, { error: "Méthode non autorisée" }, 405);
   }
 
   try {
@@ -49,99 +45,64 @@ Deno.serve(async (req: Request) => {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
     const siteUrl = Deno.env.get("SITE_URL");
-    const allowTestActionLinks = Deno.env.get("ALLOW_TEST_ACTION_LINKS") === "true";
 
-    if (!supabaseUrl || !serviceRoleKey) {
-      console.error("[manage-staff-member] Configuration Supabase manquante.");
-      return new Response(
-        JSON.stringify({ error: "Configuration serveur Supabase incomplète." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (!supabaseUrl || !serviceRoleKey || !siteUrl?.trim()) {
+      console.error(`${LOG} Configuration serveur incomplète (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY ou SITE_URL).`);
+      return repondre(req, { error: "Service temporairement indisponible." }, 500);
     }
 
-    if (!siteUrl?.trim()) {
-      console.error("[manage-staff-member] Configuration serveur manquante: SITE_URL non configuré.");
-      return new Response(
-        JSON.stringify({ error: "Configuration serveur incomplète : la variable d'environnement SITE_URL est requise." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // 1. Vérification de la session du directeur appelant
+    // 1. Authentification, rôle, compte actif et école active de l'appelant
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) {
-      return new Response(
-        JSON.stringify({ error: "Session non fournie. Veuillez vous reconnecter." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: "Session non fournie. Veuillez vous reconnecter." }, 401);
     }
 
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
-    const token = authHeader.replace("Bearer ", "").trim();
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     const { data: { user: callerUser }, error: userError } = await supabaseAdmin.auth.getUser(token);
 
     if (userError || !callerUser) {
-      return new Response(
-        JSON.stringify({ error: "Session expirée ou non autorisée." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: "Session expirée ou non autorisée." }, 401);
     }
 
-    // 2. Vérification que l'appelant est bien directeur d'une école
-    const { data: callerProfile, error: callerProfileError } = await supabaseAdmin
-      .from("profils")
-      .select("id, ecole_id, role, nom, prenom")
-      .eq("id", callerUser.id)
-      .maybeSingle();
+    const callerProfile = await verifierAppelant(supabaseAdmin, callerUser.id, ["directeur"], LOG);
+    if (!callerProfile || !callerProfile.ecole_id) {
+      return repondre(req, { error: ACCES_REFUSE }, 403);
+    }
+    const ecoleId = callerProfile.ecole_id;
 
-    if (callerProfileError || !callerProfile || callerProfile.role !== "directeur" || !callerProfile.ecole_id) {
-      return new Response(
-        JSON.stringify({ error: "Action réservée à la direction de l'établissement." }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    // 2. Lecture et validation du corps de la requête
+    let payload: ManageStaffRequest;
+    try {
+      payload = (await req.json()) as ManageStaffRequest;
+    } catch {
+      return repondre(req, { error: "Requête invalide." }, 400);
+    }
+    const { action, member_id } = payload ?? ({} as ManageStaffRequest);
+
+    if (!action || typeof member_id !== "string" || !member_id) {
+      return repondre(req, { error: "Action et identifiant du membre obligatoires." }, 400);
     }
 
-    // 3. Lecture et validation du corps de la requête
-    const payload = (await req.json()) as ManageStaffRequest;
-    const { action, member_id } = payload;
-
-    if (!action || !member_id) {
-      return new Response(
-        JSON.stringify({ error: "Action et identifiant du membre obligatoires." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // 4. Vérifier que le membre ciblé appartient STRICTEMENT à la même école
+    // 3. Le membre ciblé doit appartenir STRICTEMENT à la même école (même réponse s'il n'existe pas)
     const { data: targetProfile, error: targetError } = await supabaseAdmin
       .from("profils")
       .select("id, ecole_id, role, nom, prenom, email, telephone, actif")
       .eq("id", member_id)
       .maybeSingle();
 
-    if (targetError || !targetProfile) {
-      return new Response(
-        JSON.stringify({ error: "Membre du personnel introuvable." }),
-        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (targetError) {
+      console.error(`${LOG} Lecture du membre ciblé impossible:`, targetError);
+      return repondre(req, { error: MESSAGE_ERREUR_INTERNE }, 500);
     }
 
-    if (targetProfile.ecole_id !== callerProfile.ecole_id) {
-      return new Response(
-        JSON.stringify({ error: "Ce membre n'appartient pas à votre établissement." }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (!targetProfile || targetProfile.ecole_id !== ecoleId) {
+      return repondre(req, { error: "Membre du personnel introuvable." }, 404);
     }
 
-    // Restriction stricte de rôle cible : manage-staff-member ne gère QUE les enseignants et les caissiers
-    // (refus strict pour directeur, parent ou super_admin)
+    // Restriction stricte de rôle cible : seuls les enseignants et les caissiers sont gérés ici
     if (targetProfile.role !== "enseignant" && targetProfile.role !== "caissier") {
-      return new Response(
-        JSON.stringify({
-          error: "Action non autorisée : cette fonction est strictement réservée à la gestion des enseignants et caissiers de l'établissement.",
-        }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: ACCES_REFUSE }, 403);
     }
 
     // =========================================================================
@@ -149,46 +110,19 @@ Deno.serve(async (req: Request) => {
     // =========================================================================
     if (action === "reset_password") {
       if (!resendApiKey) {
-        return new Response(
-          JSON.stringify({ error: "Service Resend non configuré." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        console.error(`${LOG} RESEND_API_KEY non configurée.`);
+        return repondre(req, { error: "Service temporairement indisponible." }, 500);
       }
 
       if (!targetProfile.email) {
-        return new Response(
-          JSON.stringify({ error: "Ce membre n'a pas d'adresse email enregistrée." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        return repondre(req, { error: "Ce membre n'a pas d'adresse email enregistrée." }, 400);
       }
 
-      // Détermination stricte de targetRedirectUrl via ALLOWED_ORIGINS et SITE_URL
-      const rawOrigin = (req.headers.get("origin") || "").trim();
-      let clientOrigin = "";
-      if (rawOrigin) {
-        try {
-          clientOrigin = new URL(rawOrigin).origin;
-        } catch {
-          clientOrigin = rawOrigin.replace(/\/+$/, "");
-        }
-      }
-
-      const allowedOriginsRaw = Deno.env.get("ALLOWED_ORIGINS") || "";
-      const allowedOrigins = allowedOriginsRaw
-        .split(",")
-        .map((o) => o.trim().replace(/\/+$/, ""))
-        .filter(Boolean);
-
-      const defaultSiteUrl = siteUrl.trim().replace(/\/+$/, "");
-      let resolvedOrigin = defaultSiteUrl;
-
-      if (clientOrigin && allowedOrigins.includes(clientOrigin)) {
-        resolvedOrigin = clientOrigin;
-      }
-
+      // Lien de redirection : origine de la requête si elle est autorisée, sinon SITE_URL
+      const resolvedOrigin = origineAutorisee(req) || siteUrl.trim().replace(/\/+$/, "");
       const targetRedirectUrl = `${resolvedOrigin}/set-password`;
 
-      // Générer le lien de récupération sécurisé
+      // Générer le lien de récupération sécurisé (envoyé uniquement par email, jamais au navigateur)
       const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
         type: "recovery",
         email: targetProfile.email,
@@ -198,29 +132,24 @@ Deno.serve(async (req: Request) => {
       });
 
       if (linkError || !linkData?.properties?.action_link) {
-        console.error("[manage-staff-member] Erreur generateLink recovery:", linkError);
-        return new Response(
-          JSON.stringify({ error: linkError?.message || "Impossible de générer le lien de réinitialisation." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        console.error(`${LOG} Erreur generateLink recovery:`, linkError);
+        return repondre(req, { error: "Le lien de réinitialisation n'a pas pu être créé. Réessayez plus tard." }, 500);
       }
 
-      let actionLink = linkData.properties.action_link;
-      if (actionLink) {
-        try {
-          const parsedLink = new URL(actionLink);
-          parsedLink.searchParams.set("redirect_to", targetRedirectUrl);
-          actionLink = parsedLink.toString();
-        } catch {
-          actionLink = actionLink.replace(/redirect_to=[^&]+/, `redirect_to=${encodeURIComponent(targetRedirectUrl)}`);
-        }
+      let actionLink: string = linkData.properties.action_link;
+      try {
+        const parsedLink = new URL(actionLink);
+        parsedLink.searchParams.set("redirect_to", targetRedirectUrl);
+        actionLink = parsedLink.toString();
+      } catch {
+        actionLink = actionLink.replace(/redirect_to=[^&]+/, `redirect_to=${encodeURIComponent(targetRedirectUrl)}`);
       }
 
       // Récupérer le nom de l'école
       const { data: ecoleData } = await supabaseAdmin
         .from("ecoles")
         .select("nom")
-        .eq("id", callerProfile.ecole_id)
+        .eq("id", ecoleId)
         .maybeSingle();
 
       const nomEcole = ecoleData?.nom || "Votre établissement scolaire";
@@ -259,7 +188,7 @@ Deno.serve(async (req: Request) => {
                 La direction de <strong>${escapeHtml(nomEcole)}</strong> a initié une demande de réinitialisation de votre mot de passe pour votre compte EcoSurv.
               </p>
               <div class="cta-wrap">
-                <a href="${actionLink}" class="cta-btn">Définir un nouveau mot de passe</a>
+                <a href="${escapeHtml(actionLink)}" class="cta-btn">Définir un nouveau mot de passe</a>
               </div>
               <p class="notice">
                 Ce lien sécurisé est personnel, temporaire et à usage unique. Si vous n'êtes pas à l'origine de cette demande, vous pouvez ignorer cet email.
@@ -287,27 +216,25 @@ Deno.serve(async (req: Request) => {
         }),
       });
 
-      const resendData = await resendResponse.json();
-
       if (!resendResponse.ok) {
-        console.error("[manage-staff-member] Erreur Resend API:", resendData);
-        return new Response(
-          JSON.stringify({
-            success: false,
-            error: resendData.message || "Échec de l'envoi de l'email de réinitialisation.",
-            actionLink: allowTestActionLinks ? actionLink : undefined,
-          }),
-          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        let resendDetail: unknown = null;
+        try {
+          resendDetail = await resendResponse.json();
+        } catch {
+          // corps non JSON
+        }
+        console.error(`${LOG} Erreur Resend API:`, resendResponse.status, resendDetail);
+        return repondre(
+          req,
+          { success: false, error: "L'email de réinitialisation n'a pas pu être envoyé. Réessayez plus tard." },
+          200,
         );
       }
 
-      return new Response(
-        JSON.stringify({
-          success: true,
-          message: `Lien de réinitialisation envoyé avec succès à ${targetProfile.email}.`,
-          actionLink: allowTestActionLinks ? actionLink : undefined,
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return repondre(
+        req,
+        { success: true, message: `Lien de réinitialisation envoyé avec succès à ${targetProfile.email}.` },
+        200,
       );
     }
 
@@ -317,134 +244,148 @@ Deno.serve(async (req: Request) => {
     if (action === "update_member") {
       const { nom, prenom, telephone, role, classe_assignee } = payload;
 
-      const updateData: Record<string, any> = {};
-      if (nom?.trim()) updateData.nom = nom.trim().toUpperCase();
-      if (prenom?.trim()) updateData.prenom = prenom.trim();
-      if (telephone !== undefined) updateData.telephone = telephone.trim();
+      const updateData: Record<string, string> = {};
+      if (typeof nom === "string" && nom.trim()) updateData.nom = nom.trim().toUpperCase();
+      if (typeof prenom === "string" && prenom.trim()) updateData.prenom = prenom.trim();
+      if (typeof telephone === "string") updateData.telephone = telephone.trim();
 
-      if (role) {
+      if (role !== undefined && role !== null) {
         if (role !== "enseignant" && role !== "caissier") {
-          return new Response(
-            JSON.stringify({ error: "Rôle non valide. Seuls les rôles Enseignant et Caissier peuvent être assignés." }),
-            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
+          return repondre(req, { error: "Rôle non valide. Seuls les rôles Enseignant et Caissier peuvent être assignés." }, 400);
         }
         updateData.role = role;
       }
 
-      const { error: updateError } = await supabaseAdmin
-        .from("profils")
-        .update(updateData)
-        .eq("id", member_id)
-        .eq("ecole_id", callerProfile.ecole_id);
+      const effectiveRole = role || targetProfile.role;
+      const cleanClasse = effectiveRole === "enseignant" && typeof classe_assignee === "string" ? classe_assignee.trim() : "";
 
-      if (updateError) {
-        console.error("[manage-staff-member] Erreur update profil:", updateError);
-        return new Response(
-          JSON.stringify({ error: updateError.message || "Erreur lors de la mise à jour du profil." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+      // La classe doit exister dans les classes de l'école, vérifiée AVANT toute écriture
+      if (cleanClasse && !(await classeExiste(supabaseAdmin, ecoleId, cleanClasse, LOG))) {
+        return repondre(req, { error: "Cette classe n'existe pas dans votre établissement." }, 400);
+      }
+
+      if (Object.keys(updateData).length > 0) {
+        const { error: updateError } = await supabaseAdmin
+          .from("profils")
+          .update(updateData)
+          .eq("id", member_id)
+          .eq("ecole_id", ecoleId);
+
+        if (updateError) {
+          console.error(`${LOG} Erreur update profil:`, updateError);
+          return repondre(req, { error: "La mise à jour du profil n'a pas pu être enregistrée." }, 500);
+        }
       }
 
       // Gestion de l'affectation de classe
-      const effectiveRole = role || targetProfile.role;
-
       if (effectiveRole === "enseignant") {
-        if (classe_assignee?.trim()) {
-          // Mettre à jour l'affectation
-          await supabaseAdmin
+        if (cleanClasse) {
+          const { error: deleteError } = await supabaseAdmin
             .from("affectations_enseignants")
             .delete()
             .eq("enseignant_id", member_id)
-            .eq("ecole_id", callerProfile.ecole_id);
+            .eq("ecole_id", ecoleId);
+          if (deleteError) {
+            console.error(`${LOG} Erreur suppression affectations:`, deleteError);
+            return repondre(req, { error: "L'affectation de classe n'a pas pu être enregistrée." }, 500);
+          }
 
-          await supabaseAdmin
+          const { error: insertError } = await supabaseAdmin
             .from("affectations_enseignants")
             .insert({
-              ecole_id: callerProfile.ecole_id,
+              ecole_id: ecoleId,
               enseignant_id: member_id,
-              classe: classe_assignee.trim(),
+              classe: cleanClasse,
             });
+          if (insertError) {
+            console.error(`${LOG} Erreur insertion affectation:`, insertError);
+            return repondre(req, { error: "L'affectation de classe n'a pas pu être enregistrée." }, 500);
+          }
         }
       } else {
         // Si le rôle n'est plus enseignant, retirer les affectations
-        await supabaseAdmin
+        const { error: deleteError } = await supabaseAdmin
           .from("affectations_enseignants")
           .delete()
           .eq("enseignant_id", member_id)
-          .eq("ecole_id", callerProfile.ecole_id);
+          .eq("ecole_id", ecoleId);
+        if (deleteError) {
+          console.error(`${LOG} Erreur suppression affectations:`, deleteError);
+          return repondre(req, { error: "L'affectation de classe n'a pas pu être retirée." }, 500);
+        }
       }
 
-      return new Response(
-        JSON.stringify({
+      return repondre(
+        req,
+        {
           success: true,
           message: `Profil de ${updateData.prenom || targetProfile.prenom} ${updateData.nom || targetProfile.nom} mis à jour avec succès.`,
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        },
+        200,
       );
     }
 
     // =========================================================================
-    // ACTION C : DÉSACTIVER / RÉACTIVER LE COMPTE (AVEC RÉVOCATION IMMÉDIATE)
+    // ACTION C : DÉSACTIVER / RÉACTIVER LE COMPTE
+    // Désactivation : le compte est bloqué dans Supabase Auth (ban_duration). Un compte bloqué ne peut
+    // plus se connecter ni rafraîchir sa session. Réactivation : le blocage est levé ('none').
+    // Le blocage est posé AVANT la mise à jour du profil : s'il échoue, le profil n'est pas modifié.
     // =========================================================================
     if (action === "toggle_active") {
       // Garde-fou absolu : le directeur ne peut pas désactiver son propre compte
       if (member_id === callerUser.id) {
-        return new Response(
-          JSON.stringify({ error: "Vous ne pouvez pas désactiver votre propre compte administrateur." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        return repondre(req, { error: "Vous ne pouvez pas désactiver votre propre compte administrateur." }, 400);
       }
 
       const targetNewActif = payload.actif !== undefined ? Boolean(payload.actif) : !targetProfile.actif;
 
-      // 1. Mettre à jour la colonne actif en base
-      const { error: toggleError } = await supabaseAdmin
+      // 1. Bloquer ou débloquer le compte d'authentification
+      const { error: banError } = await supabaseAdmin.auth.admin.updateUserById(member_id, {
+        ban_duration: targetNewActif ? "none" : DUREE_BLOCAGE,
+      });
+
+      if (banError) {
+        console.error(`${LOG} Erreur ${targetNewActif ? "déblocage" : "blocage"} du compte:`, member_id, banError);
+        return repondre(req, { error: "Le changement de statut n'a pas pu être effectué. Réessayez plus tard." }, 500);
+      }
+
+      // 2. Mettre à jour la colonne actif en base ; la ligne modifiée est relue pour confirmer
+      const { data: updatedRows, error: toggleError } = await supabaseAdmin
         .from("profils")
         .update({ actif: targetNewActif })
         .eq("id", member_id)
-        .eq("ecole_id", callerProfile.ecole_id);
+        .eq("ecole_id", ecoleId)
+        .select("id");
 
-      if (toggleError) {
-        console.error("[manage-staff-member] Erreur toggle actif:", toggleError);
-        return new Response(
-          JSON.stringify({ error: toggleError.message || "Erreur lors du changement de statut." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
+      if (toggleError || !Array.isArray(updatedRows) || updatedRows.length !== 1) {
+        console.error(`${LOG} Erreur mise à jour de actif:`, member_id, toggleError);
 
-      // 2. Si désactivation : RÉVOCATION IMMÉDIATE DE TOUTES LES SESSIONS ACTIVES
-      if (!targetNewActif) {
-        try {
-          // Déconnecte toutes les sessions sur tous les appareils (téléphone, autres navigateurs)
-          await supabaseAdmin.auth.admin.signOut(member_id, "global");
-          console.log(`[manage-staff-member] Session globale révoquée pour ${member_id}`);
-        } catch (signOutErr) {
-          console.warn("[manage-staff-member] Note signOut global:", signOutErr);
+        // Retour à l'état d'origine du compte d'authentification, pour rester cohérent avec le profil
+        const { error: revertError } = await supabaseAdmin.auth.admin.updateUserById(member_id, {
+          ban_duration: targetProfile.actif ? "none" : DUREE_BLOCAGE,
+        });
+        if (revertError) {
+          console.error(`${LOG} Retour arrière du blocage impossible, compte à vérifier à la main:`, member_id, revertError);
         }
+        return repondre(req, { error: "Le changement de statut n'a pas pu être effectué. Réessayez plus tard." }, 500);
       }
 
       const actionLabel = targetNewActif ? "réactivé" : "désactivé";
 
-      return new Response(
-        JSON.stringify({
+      return repondre(
+        req,
+        {
           success: true,
           actif: targetNewActif,
           message: `Le compte de ${targetProfile.prenom} ${targetProfile.nom} a été ${actionLabel} avec succès.`,
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        },
+        200,
       );
     }
 
-    return new Response(
-      JSON.stringify({ error: `Action '${action}' non reconnue.` }),
-      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-  } catch (err: any) {
-    console.error("[manage-staff-member] Erreur inattendue:", err);
-    return new Response(
-      JSON.stringify({ error: err?.message || "Erreur interne du serveur." }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    return repondre(req, { error: "Action non reconnue." }, 400);
+  } catch (err) {
+    console.error(`${LOG} Erreur inattendue:`, err);
+    return repondre(req, { error: MESSAGE_ERREUR_INTERNE }, 500);
   }
 });

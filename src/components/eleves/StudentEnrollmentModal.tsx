@@ -14,6 +14,7 @@ import { useClasses } from '../../hooks/useClasses';
 import { supabase } from '../../lib/supabase';
 import { generateEcheancesForNewStudent } from '../../lib/echeancesHelper';
 import { parseEdgeFunctionError } from '../../lib/functionsHelper';
+import { lireLimiteEleves, type LimiteEleves } from '../../lib/abonnement';
 import {
   isPhoneValueUnchanged,
   normalizeMauritanianPhone,
@@ -21,7 +22,6 @@ import {
   PHONE_INVALID_MESSAGE,
   PHONE_REQUIRED_MESSAGE,
 } from '../../lib/phone';
-import { TestActivationLinkBanner } from '../ui/TestActivationLinkBanner';
 import { X, UserPlus, ShieldAlert, CheckCircle, Loader2, HeartHandshake, AlertTriangle, Info } from 'lucide-react';
 
 // Schéma Zod de validation stricte pour l'inscription d'un élève
@@ -89,6 +89,7 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
   const isEditing = Boolean(eleveToEdit);
   const anneeScolaire = useAnneeScolaire();
   const navigate = useNavigationStore((s) => s.navigate);
+  const roleCompte = useAuthStore((s) => s.profile?.role);
   const { nomsClasses: hookClasses, isLoading: isLoadingClasses } = useClasses();
   const activeClasses = classesList.length > 0 ? classesList : hookClasses;
   const selectClassesOptions = React.useMemo(() => {
@@ -114,10 +115,11 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // Limite d'élèves du palier atteinte (erreur limite_eleves_atteinte de la base) : message dédié avec lien vers l'abonnement.
+  const [limiteEleves, setLimiteEleves] = useState<LimiteEleves | null>(null);
   const [birthDateError, setBirthDateError] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
   const [isEnrolling, setIsEnrolling] = useState(false);
-  const [createdParentLink, setCreatedParentLink] = useState<string | null>(null);
   const [parentInviteNotice, setParentInviteNotice] = useState<string | null>(null);
   const [echeancesNotice, setEcheancesNotice] = useState<{
     type: 'warning' | 'info';
@@ -158,7 +160,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
       });
     }
     setIsSuccess(false);
-    setCreatedParentLink(null);
     setParentInviteNotice(null);
     setEcheancesNotice(null);
     setErrors({});
@@ -176,6 +177,7 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrors({});
+    setLimiteEleves(null);
 
     if (!isEditing && !anneeScolaire) {
       setErrors({ submit: "Définissez l'année scolaire dans Configuration avant de continuer" });
@@ -222,12 +224,18 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
     const validData = result.data;
     const authProfile = useAuthStore.getState().profile;
 
+    // Sans école rattachée au compte, rien n'est enregistré : pas de fiche affichée comme réussie.
+    if (!authProfile?.ecole_id) {
+      setErrors({ submit: 'Établissement introuvable pour ce compte. Reconnectez-vous puis réessayez.' });
+      return;
+    }
+    const ecoleId: string = authProfile.ecole_id;
+
     const newId = eleveToEdit?.id || `el-${Date.now().toString().slice(-6)}`;
     const realMatricule = eleveToEdit?.matricule || `MAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
     let finalEleveId = newId;
     let inviteNotice = '';
-    let testActionLink: string | null = null;
     let localEcheancesNotice: { type: 'warning' | 'info'; message: string } | null = null;
 
     setIsEnrolling(true);
@@ -292,9 +300,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
                 },
               });
 
-              if (inviteRes?.actionLink) {
-                testActionLink = inviteRes.actionLink;
-              }
               if (inviteRes?.isExistingParent) {
                 inviteNotice = inviteRes.message || "Compte parent existant, enfant rattaché.";
               } else if (inviteRes?.message) {
@@ -353,6 +358,12 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
 
           if (insertResult.error) {
             console.error('[StudentEnrollmentModal] Erreur insertion élève:', insertResult.error);
+            const limite = lireLimiteEleves(insertResult.error);
+            if (limite) {
+              setLimiteEleves(limite);
+              setIsEnrolling(false);
+              return;
+            }
             setErrors({ submit: `Erreur base de données (${insertResult.error.code || '400'}) : ${insertResult.error.message || "Erreur lors de l'enregistrement de l'élève."}` });
             setIsEnrolling(false);
             return;
@@ -400,9 +411,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
                 },
               });
 
-              if (inviteRes?.actionLink) {
-                testActionLink = inviteRes.actionLink;
-              }
               if (inviteRes?.isExistingParent) {
                 inviteNotice = inviteRes.message || "Compte parent existant, enfant rattaché.";
               } else if (inviteRes?.message) {
@@ -430,7 +438,7 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
 
     const savedEleve: EleveWithStats = {
       id: finalEleveId,
-      ecole_id: authProfile?.ecole_id || 'ecole-active',
+      ecole_id: ecoleId,
       matricule: realMatricule,
       nom: validData.nom.trim().toUpperCase(),
       prenom: validData.prenom.trim(),
@@ -456,7 +464,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
     };
 
     setEnrolledEleve(savedEleve);
-    setCreatedParentLink(testActionLink);
     setParentInviteNotice(inviteNotice);
     setEcheancesNotice(localEcheancesNotice);
     setIsEnrolling(false);
@@ -539,14 +546,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
               </div>
             )}
 
-            {createdParentLink && (
-              <TestActivationLinkBanner
-                actionLink={createdParentLink}
-                title="Lien d'activation Espace Famille (mode test)"
-                className="max-w-lg mx-auto"
-              />
-            )}
-
             <div className="pt-3 flex justify-center">
               <Button
                 variant="primary"
@@ -559,7 +558,6 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
                     }
                   }
                   setIsSuccess(false);
-                  setCreatedParentLink(null);
                   setParentInviteNotice(null);
                   setEcheancesNotice(null);
                   onClose();
@@ -609,6 +607,42 @@ export const StudentEnrollmentModal: React.FC<StudentEnrollmentModalProps> = ({
                 >
                   Aller dans Configuration
                 </button>
+              </div>
+            )}
+
+            {/* Limite d'élèves du palier atteinte */}
+            {limiteEleves && (
+              <div role="alert" className="p-4 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-200 flex items-start gap-2.5 animate-in fade-in">
+                <ShieldAlert className="h-5 w-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                <div className="flex-1 space-y-2">
+                  <div className="font-bold text-sm">Limite d'élèves atteinte</div>
+                  <p>
+                    {limiteEleves.maxEleves !== null
+                      ? `Le palier de votre établissement accepte ${limiteEleves.maxEleves} élèves actifs au plus${limiteEleves.elevesActifs !== null ? ` (vous en avez ${limiteEleves.elevesActifs})` : ''}. L'élève n'a pas été ajouté.`
+                      : "La limite d'élèves du palier de votre établissement est atteinte. L'élève n'a pas été ajouté."}
+                  </p>
+                  {roleCompte === 'directeur' ? (
+                    <>
+                      <p>
+                        {limiteEleves.palierSuivant
+                          ? 'Passez au palier supérieur pour inscrire davantage d’élèves.'
+                          : 'Contactez EcoSurv pour un palier adapté à votre effectif.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          navigate('abonnement');
+                        }}
+                        className="font-bold underline underline-offset-2 cursor-pointer"
+                      >
+                        Voir l'abonnement
+                      </button>
+                    </>
+                  ) : (
+                    <p>Contactez le directeur de votre établissement.</p>
+                  )}
+                </div>
               </div>
             )}
 

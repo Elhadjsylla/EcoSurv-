@@ -7,6 +7,7 @@ import { useEcoleStore } from '../store/useEcoleStore';
 import { LanguageSelector } from '../components/ui/LanguageSelector';
 import { Logo } from '../components/ui/Logo';
 import type { UserRole } from '../components/ui/Header';
+import { PASSWORD_HINT, PASSWORD_MIN_LENGTH, passwordError } from '../lib/passwordRules';
 
 export const SetPasswordPage: React.FC = () => {
   const profile = useAuthStore((s) => s.profile);
@@ -116,8 +117,9 @@ export const SetPasswordPage: React.FC = () => {
     e.preventDefault();
     if (submitting) return;
 
-    if (!password || password.length < 6) {
-      setError('Le mot de passe doit comporter au moins 6 caractères.');
+    const pwdError = passwordError(password);
+    if (pwdError) {
+      setError(pwdError);
       return;
     }
 
@@ -230,8 +232,8 @@ export const SetPasswordPage: React.FC = () => {
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
-                  placeholder="6 caractères minimum"
+                  minLength={PASSWORD_MIN_LENGTH}
+                  placeholder={PASSWORD_HINT}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full h-10 pl-9 pr-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-blue-600 focus:outline-none"
@@ -255,7 +257,7 @@ export const SetPasswordPage: React.FC = () => {
                 <input
                   type={showPasswordConfirm ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={PASSWORD_MIN_LENGTH}
                   placeholder="Répétez votre mot de passe"
                   value={passwordConfirm}
                   onChange={(e) => setPasswordConfirm(e.target.value)}
