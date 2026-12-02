@@ -25,7 +25,7 @@ export interface LegalPageContent {
 /** Version des conditions enregistrée à l'inscription (cgu_version). */
 export const CGU_VERSION = '2026-11-03';
 
-const UPDATED_AT = '3 novembre 2026';
+const UPDATED_AT = '2 décembre 2026';
 
 export const LEGAL_PAGES: LegalPageContent[] = [
   {
@@ -121,9 +121,15 @@ export const LEGAL_PAGES: LegalPageContent[] = [
         ],
       },
       {
-        title: '5. Tarifs',
+        // À FAIRE RELIRE (abonnement, lot ABO2) : les quatre phrases ajoutées ci-dessous ne portent que sur le fonctionnement
+        // décidé (essai, abonnement mensuel, paiement par déclaration, suspension, données conservées). Aucune durée de
+        // conservation, aucun remboursement, aucune pénalité n'est mentionné : à valider avant mise en production.
+        title: '5. Tarifs et abonnement',
         paragraphs: [
           "Les tarifs en vigueur sont ceux affichés dans la [[section Tarifs|/#tarifs]] de la page d'accueil au moment de la souscription.",
+          "Chaque établissement bénéficie d'un essai de 7 jours, puis souscrit un abonnement mensuel.",
+          "Le paiement se fait par déclaration : l'établissement effectue son paiement, puis le déclare dans EcoSurv avec sa référence et une capture. L'abonnement est activé après vérification par EcoSurv.",
+          "En cas d'impayé, l'accès à l'application est suspendu. Les données de l'établissement sont conservées après l'expiration de l'abonnement.",
         ],
       },
       {

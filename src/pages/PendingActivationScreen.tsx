@@ -21,6 +21,7 @@ import {
   requestActivationCode,
 } from '../lib/email/sendActivationEmail';
 import { Logo } from '../components/ui/Logo';
+import { EcoleSuspendueScreen } from '../components/abonnement/EcoleSuspendueScreen';
 import type { UserRole } from '../components/ui/Header';
 
 export const PendingActivationScreen: React.FC = () => {
@@ -234,6 +235,9 @@ export const PendingActivationScreen: React.FC = () => {
     }
   };
 
+  // École suspendue par EcoSurv : ce n'est ni une attente d'activation ni un abonnement expiré.
+  const suspendue = ecole?.statut_activation === 'suspendue';
+
   const handleLogout = async () => {
     try {
       await supabase.auth.signOut();
@@ -244,6 +248,8 @@ export const PendingActivationScreen: React.FC = () => {
     useNavigationStore.getState().reset();
     useNavigationStore.getState().setViewMode('landing');
   };
+
+  if (suspendue) return <EcoleSuspendueScreen />;
 
   return (
     <div className="min-h-screen flex flex-col justify-between bg-slate-50 dark:bg-slate-950 px-4 py-8 font-['Plus_Jakarta_Sans',sans-serif] text-slate-900 dark:text-slate-100 antialiased selection:bg-blue-600 selection:text-white">

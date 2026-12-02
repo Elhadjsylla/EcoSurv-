@@ -4,6 +4,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { StudentInitials } from './StudentInitials';
 import { Select } from './Select';
 import { UserProfileDropdown } from './UserProfileDropdown';
+import { EssaiBadge } from '../abonnement/EssaiBadge';
 import { NotificationsDropdown } from './NotificationsDropdown';
 import { useNotificationsStore } from '../../store/useNotificationsStore';
 import { NavigationControls } from './NavigationControls';
@@ -37,6 +38,8 @@ interface HeaderProps {
   className?: string;
   onNavigateTab?: (tab: string) => void;
   onReturnToLanding?: () => void;
+  /** Masque le menu de navigation, les boutons Précédent/Suivant et la recherche (écran d'abonnement sans barre latérale). */
+  hideNavigation?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -44,6 +47,7 @@ export const Header: React.FC<HeaderProps> = ({
   onRoleChange,
   onNavigateTab,
   onReturnToLanding,
+  hideNavigation = false,
 }) => {
   const t = useLanguageStore((s) => s.t);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
@@ -178,6 +182,7 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Left: School Information & Global Search Bar */}
       <div className="flex items-center gap-2 sm:gap-2.5 lg:gap-4 min-w-0 flex-1 max-w-xl xl:max-w-2xl">
         {/* Mobile menu trigger button */}
+        {!hideNavigation && (
         <button
           type="button"
           onClick={toggleMobileMenu}
@@ -186,6 +191,7 @@ export const Header: React.FC<HeaderProps> = ({
         >
           <Menu className="h-4.5 w-4.5" />
         </button>
+        )}
 
         {/* Mobile Brand Logo (sidebar is hidden on mobile) */}
         <div className="md:hidden shrink-0">
@@ -193,10 +199,12 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Back / Forward navigation (hidden on mobile, visible from sm:) */}
+        {!hideNavigation && (
         <div className="hidden sm:flex items-center gap-2 sm:gap-2.5 shrink-0">
           <NavigationControls role={currentRole} />
           <div className="h-5 w-px bg-subtle" />
         </div>
+        )}
 
         {/* School identity badge with fluid truncation and tooltip */}
         <div className="hidden md:flex items-center gap-2.5 min-w-0 shrink">
@@ -226,6 +234,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Global Search Bar with fixed minimum width & responsive max-width */}
+        {!hideNavigation && (
         <div className="relative flex-1 min-w-[130px] max-w-[180px] xl:max-w-[240px] 2xl:max-w-xs hidden md:block">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted pointer-events-none" />
           <input
@@ -240,6 +249,7 @@ export const Header: React.FC<HeaderProps> = ({
             /
           </kbd>
         </div>
+        )}
       </div>
 
       {/* Right: Role Switcher, Notifications & User Avatar with Dropdown */}
@@ -322,6 +332,8 @@ export const Header: React.FC<HeaderProps> = ({
             onNavigateTab={onNavigateTab}
           />
         </div>
+
+        <EssaiBadge />
 
         <div className="h-5 w-px bg-subtle hidden sm:block" />
 

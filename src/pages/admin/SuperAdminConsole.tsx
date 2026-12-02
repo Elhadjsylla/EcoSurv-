@@ -9,12 +9,36 @@ import { AdminAuditPage } from './AdminAuditPage';
 import { supabase } from '../../lib/supabase';
 import { Logo } from '../../components/ui/Logo';
 import { useThemeStore } from '../../store/useThemeStore';
+import { useAuthStore } from '../../store/useAuthStore';
+import { useNavigationStore } from '../../store/useNavigationStore';
+import { chargerAbonnementsEcoles, type AbonnementEcole } from '../../lib/abonnementAdmin';
 
 interface SuperAdminConsoleProps {
   onReturnToLanding?: () => void;
 }
 
-export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onReturnToLanding }) => {
+/**
+ * Garde : la console n'est montée que pour un profil super_admin. Sinon, rien n'est affiché ni chargé,
+ * et l'utilisateur est renvoyé vers son portail (ou vers la connexion sans session).
+ * Les données restent de toute façon protégées par la RLS côté base.
+ */
+export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = (props) => {
+  const role = useAuthStore((s) => s.profile?.role);
+
+  useEffect(() => {
+    if (role === 'super_admin') return;
+    if (role) {
+      useNavigationStore.getState().navigateToUserPortal(role);
+    } else {
+      useNavigationStore.getState().navigateToLogin();
+    }
+  }, [role]);
+
+  if (role !== 'super_admin') return null;
+  return <SuperAdminConsoleContent {...props} />;
+};
+
+const SuperAdminConsoleContent: React.FC<SuperAdminConsoleProps> = ({ onReturnToLanding }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [ecoles, setEcoles] = useState<AdminEcoleItem[]>([]);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
@@ -22,6 +46,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onReturnTo
   const [loadError, setLoadError] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [abonnementsErreur, setAbonnementsErreur] = useState(false);
   const theme = useThemeStore((s) => s.theme);
 
   const fetchAdminData = async () => {
@@ -38,6 +63,16 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onReturnTo
       const { data: profilsData, error: profilsError } = await supabase
         .from('profils')
         .select('*');
+
+      // 3. État d'abonnement CALCULÉ (le statut « expiré » n'est jamais stocké) : un échec n'empêche pas le reste de s'afficher.
+      const abonnements = new Map<string, AbonnementEcole>();
+      try {
+        (await chargerAbonnementsEcoles()).forEach((a) => abonnements.set(a.ecole_id, a));
+        setAbonnementsErreur(false);
+      } catch (err) {
+        console.warn('[SuperAdminConsole] État des abonnements indisponible:', err);
+        setAbonnementsErreur(true);
+      }
 
       if (ecolesError || profilsError) {
         setLoadError(true);
@@ -59,6 +94,13 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onReturnTo
             created_at: e.created_at,
             directeur_nom: directeur ? `${directeur.prenom} ${directeur.nom}` : 'Non assigné',
             directeur_email: directeur?.email || e.email,
+            etat_abonnement: abonnements.get(e.id)?.etat,
+            palier_code: abonnements.get(e.id)?.palier_code ?? null,
+            essai_fin: abonnements.get(e.id)?.essai_fin ?? null,
+            periode_fin: abonnements.get(e.id)?.periode_fin ?? null,
+            offert_jusqu: abonnements.get(e.id)?.offert_jusqu ?? null,
+            eleves_actifs: abonnements.get(e.id)?.eleves_actifs,
+            declaration_en_attente: abonnements.get(e.id)?.declaration_en_attente ?? false,
           };
         });
         setEcoles(mappedEcoles);
@@ -101,6 +143,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onReturnTo
         onReturnToLanding={onReturnToLanding}
         isOpen={isMobileMenuOpen}
         onClose={() => setIsMobileMenuOpen(false)}
+        aTraiterCount={ecoles.filter((e) => e.declaration_en_attente).length}
       />
 
       {/* Main Content Area */}
@@ -155,7 +198,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onReturnTo
           )}
 
           {activeTab === 'abonnements' && (
-            <AdminAbonnementsPage ecoles={ecoles} />
+            <AdminAbonnementsPage
+              ecoles={ecoles}
+              onRefresh={fetchAdminData}
+              isLoading={isLoading}
+              abonnementsErreur={abonnementsErreur}
+            />
           )}
 
           {activeTab === 'audit' && (

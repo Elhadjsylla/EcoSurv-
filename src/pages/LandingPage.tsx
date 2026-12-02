@@ -1247,6 +1247,9 @@ export const LandingPage: React.FC = () => {
                 Toutes les formules incluent l'ensemble des fonctionnalités.
                 Seule la capacité change.
               </p>
+              <p className="text-base font-semibold text-main">
+                7 jours d'essai gratuit, puis abonnement mensuel.
+              </p>
             </ScrollReveal>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">

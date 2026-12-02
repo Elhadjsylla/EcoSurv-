@@ -27,6 +27,7 @@ import { LegalLinks } from '../components/legal/LegalLinks';
 import { CGU_VERSION } from '../content/legalPages';
 import { normalizeMauritanianPhone, PHONE_INVALID_MESSAGE } from '../lib/phone';
 import { PhoneField } from '../components/ui/PhoneField';
+import { PASSWORD_HINT, passwordConfirmError, passwordError } from '../lib/passwordRules';
 import type { UserRole } from '../components/ui/Header';
 
 interface RegisterPageProps {
@@ -149,16 +150,10 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
       setError(PHONE_INVALID_MESSAGE);
       return;
     }
-    if (!password) {
-      setError('Veuillez renseigner un mot de passe.');
-      return;
-    }
-    if (password.length < 6) {
-      setError('Le mot de passe doit contenir au moins 6 caractères.');
-      return;
-    }
-    if (password !== passwordConfirm) {
-      setError('Les mots de passe ne correspondent pas.');
+    // Règle unique de mot de passe (src/lib/passwordRules.ts)
+    const pwdError = passwordError(password) ?? passwordConfirmError(password, passwordConfirm);
+    if (pwdError) {
+      setError(pwdError);
       return;
     }
 
@@ -341,9 +336,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   const TRANCHE_OPTIONS = [
     { value: '', label: "Sélectionnez une tranche d'élèves" },
     { value: 'moins_150', label: 'Moins de 150 élèves' },
-    { value: '150_350', label: '150 à 350 élèves' },
-    { value: '350_700', label: '350 à 700 élèves' },
-    { value: 'plus_700', label: 'Plus de 700 élèves' },
+    { value: '150_500', label: 'De 150 à 500 élèves' },
+    { value: 'plus_500', label: 'Plus de 500 élèves' },
   ];
 
   return (
@@ -724,6 +718,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">{PASSWORD_HINT}</p>
                 </div>
 
                 <div className="space-y-1.5">

@@ -26,6 +26,8 @@ interface AdminSidebarProps {
   onReturnToLanding?: () => void;
   isOpen?: boolean;
   onClose?: () => void;
+  /** Nombre de déclarations de paiement d'abonnement en attente : pastille « à traiter » sur Abonnements. */
+  aTraiterCount?: number;
 }
 
 export const AdminSidebar: React.FC<AdminSidebarProps> = ({
@@ -34,6 +36,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   onReturnToLanding,
   isOpen = false,
   onClose,
+  aTraiterCount = 0,
 }) => {
   const profile = useAuthStore((s) => s.profile);
   const theme = useThemeStore((s) => s.theme);
@@ -127,6 +130,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                 )}
                 <span className="relative z-10">{item.icon}</span>
                 <span className="relative z-10">{item.label}</span>
+                {item.id === 'abonnements' && aTraiterCount > 0 && (
+                  <span className="relative z-10 ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 text-[11px] font-bold text-white tabular-nums">
+                    {aTraiterCount > 99 ? '99+' : aTraiterCount}
+                    <span className="sr-only"> déclaration{aTraiterCount > 1 ? 's' : ''} à traiter</span>
+                  </span>
+                )}
               </motion.button>
             );
           })}

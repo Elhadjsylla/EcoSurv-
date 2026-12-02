@@ -1,11 +1,20 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import {
+  ACCES_REFUSE,
+  emailValide,
+  escapeHtml,
+  origineAutorisee,
+  repondre,
+  repondrePreVol,
+  verifierAppelant,
+} from "../_shared/securite.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+const LOG = "[invite-parent]";
+
+/** Valeurs permises pour le lien de parenté (identiques au type LienParente de l'interface). */
+const LIENS_PARENTE = ["pere", "mere", "tuteur", "autre"] as const;
+type LienParente = (typeof LIENS_PARENTE)[number];
 
 interface InviteParentRequest {
   eleve_id: string;
@@ -13,34 +22,24 @@ interface InviteParentRequest {
   prenom_tuteur?: string;
   email_tuteur: string;
   telephone_tuteur?: string;
-  lien_parente?: "pere" | "mere" | "tuteur" | "autre";
-  redirect_to?: string;
+  lien_parente?: LienParente;
 }
 
 // Expéditeur : variable d'environnement RESEND_FROM, avec le domaine de test Resend seulement si elle est absente.
 const RESEND_FROM = (Deno.env.get("RESEND_FROM") || "").trim() || "EcoSurv <onboarding@resend.dev>";
 
-function escapeHtml(str: string | null | undefined): string {
-  if (!str) return "";
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
+const MESSAGE_ERREUR_INTERNE = "Erreur interne du serveur. Réessayez plus tard.";
+const MESSAGE_ADRESSE_REFUSEE =
+  "Cette adresse email ne peut pas être utilisée pour cette invitation. Veuillez vérifier l'adresse saisie ou utiliser une autre adresse.";
 
 Deno.serve(async (req: Request) => {
   // 1. Gestion pré-vol CORS
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return repondrePreVol(req);
   }
 
   if (req.method !== "POST") {
-    return new Response(
-      JSON.stringify({ error: "Méthode non autorisée" }),
-      { status: 405, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    return repondre(req, { error: "Méthode non autorisée" }, 405);
   }
 
   try {
@@ -48,100 +47,78 @@ Deno.serve(async (req: Request) => {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
     const siteUrl = Deno.env.get("SITE_URL");
-    const allowTestActionLinks = Deno.env.get("ALLOW_TEST_ACTION_LINKS") === "true";
 
-    if (!supabaseUrl || !serviceRoleKey) {
-      console.error("[invite-parent] Variables Supabase manquantes.");
-      return new Response(
-        JSON.stringify({ error: "Configuration serveur Supabase incomplète." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (!supabaseUrl || !serviceRoleKey || !siteUrl?.trim()) {
+      console.error(`${LOG} Configuration serveur incomplète (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY ou SITE_URL).`);
+      return repondre(req, { error: "Service temporairement indisponible." }, 500);
     }
 
-    if (!siteUrl?.trim()) {
-      console.error("[invite-parent] Configuration serveur manquante: SITE_URL non configuré.");
-      return new Response(
-        JSON.stringify({ error: "Configuration serveur incomplète : la variable d'environnement SITE_URL est requise." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // 2. Vérification de la session du directeur appelant
+    // 2. Authentification, rôle, compte actif et école active de l'appelant
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) {
-      return new Response(
-        JSON.stringify({ error: "Session non fournie. Veuillez vous reconnecter." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: "Session non fournie. Veuillez vous reconnecter." }, 401);
     }
 
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
-    const token = authHeader.replace("Bearer ", "").trim();
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     const { data: { user: callerUser }, error: userError } = await supabaseAdmin.auth.getUser(token);
 
     if (userError || !callerUser) {
-      return new Response(
-        JSON.stringify({ error: "Session expirée ou non autorisée." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: "Session expirée ou non autorisée." }, 401);
     }
 
     // 3. Déduction stricte de l'école côté serveur
-    const { data: callerProfile, error: callerProfileError } = await supabaseAdmin
-      .from("profils")
-      .select("id, ecole_id, role, nom, prenom")
-      .eq("id", callerUser.id)
-      .maybeSingle();
-
-    const isDirecteur = callerProfile?.role === "directeur";
-    const isSuperAdmin = callerProfile?.role === "super_admin";
-
-    if (callerProfileError || !callerProfile || (!isDirecteur && !isSuperAdmin)) {
-      return new Response(
-        JSON.stringify({ error: "Action réservée à la direction de l'établissement." }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    const callerProfile = await verifierAppelant(supabaseAdmin, callerUser.id, ["directeur", "super_admin"], LOG);
+    if (!callerProfile) {
+      return repondre(req, { error: ACCES_REFUSE }, 403);
     }
 
     // 4. Lecture et validation du payload
-    const payload = (await req.json()) as InviteParentRequest;
-    const { eleve_id, nom_tuteur, prenom_tuteur, email_tuteur, telephone_tuteur, lien_parente } = payload;
+    let payload: InviteParentRequest;
+    try {
+      payload = (await req.json()) as InviteParentRequest;
+    } catch {
+      return repondre(req, { error: "Requête invalide." }, 400);
+    }
+    const { eleve_id, nom_tuteur, prenom_tuteur, email_tuteur, telephone_tuteur, lien_parente } =
+      payload ?? ({} as InviteParentRequest);
 
-    if (!eleve_id || !email_tuteur?.trim() || !nom_tuteur?.trim()) {
-      return new Response(
-        JSON.stringify({ error: "L'identifiant de l'élève, le nom du tuteur et son email sont obligatoires." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    const cleanEmail = typeof email_tuteur === "string" ? email_tuteur.trim().toLowerCase() : "";
+
+    if (typeof eleve_id !== "string" || !eleve_id || typeof nom_tuteur !== "string" || !nom_tuteur.trim() || !cleanEmail) {
+      return repondre(req, { error: "L'identifiant de l'élève, le nom du tuteur et son email sont obligatoires." }, 400);
     }
 
-    const cleanEmail = email_tuteur.trim().toLowerCase();
-    const cleanNom = nom_tuteur.trim().toUpperCase();
-    const cleanPrenom = prenom_tuteur?.trim() || "";
-    const cleanPhone = telephone_tuteur?.trim() || "";
-    const validLien = lien_parente || "tuteur";
+    if (!emailValide(cleanEmail)) {
+      return repondre(req, { error: "L'adresse email du tuteur n'est pas valide." }, 400);
+    }
 
-    // 5. Vérifier que l'élève appartient bien à l'école du directeur
+    if (lien_parente !== undefined && lien_parente !== null && !LIENS_PARENTE.includes(lien_parente)) {
+      return repondre(req, { error: "Lien de parenté non valide." }, 400);
+    }
+
+    const cleanNom = nom_tuteur.trim().toUpperCase();
+    const cleanPrenom = typeof prenom_tuteur === "string" ? prenom_tuteur.trim() : "";
+    const cleanPhone = typeof telephone_tuteur === "string" ? telephone_tuteur.trim() : "";
+    const validLien: LienParente = lien_parente || "tuteur";
+
+    // 5. Vérifier que l'élève appartient bien à l'école du directeur (même réponse s'il n'existe pas)
     const { data: eleveData, error: eleveError } = await supabaseAdmin
       .from("eleves")
       .select("id, ecole_id, nom, prenom, classe, matricule")
       .eq("id", eleve_id)
       .maybeSingle();
 
-    if (eleveError || !eleveData) {
-      return new Response(
-        JSON.stringify({ error: "Élève introuvable." }),
-        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (eleveError) {
+      console.error(`${LOG} Lecture de l'élève impossible:`, eleveError);
+      return repondre(req, { error: MESSAGE_ERREUR_INTERNE }, 500);
+    }
+
+    if (!eleveData || (callerProfile.ecole_id && eleveData.ecole_id !== callerProfile.ecole_id)) {
+      return repondre(req, { error: "Élève introuvable." }, 404);
     }
 
     const targetEcoleId = callerProfile.ecole_id || eleveData.ecole_id;
-
-    if (callerProfile.ecole_id && eleveData.ecole_id !== callerProfile.ecole_id) {
-      return new Response(
-        JSON.stringify({ error: "Cet élève n'appartient pas à votre établissement." }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
 
     // 6. Récupérer le nom de l'école
     const { data: ecoleData } = await supabaseAdmin
@@ -151,77 +128,57 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     const nomEcole = ecoleData?.nom || "Votre établissement scolaire";
-    // Détermination stricte de targetRedirectUrl via ALLOWED_ORIGINS et SITE_URL
-    const rawOrigin = (req.headers.get("origin") || "").trim();
-    let clientOrigin = "";
-    if (rawOrigin) {
-      try {
-        clientOrigin = new URL(rawOrigin).origin;
-      } catch {
-        clientOrigin = rawOrigin.replace(/\/+$/, "");
-      }
-    }
 
-    const allowedOriginsRaw = Deno.env.get("ALLOWED_ORIGINS") || "";
-    const allowedOrigins = allowedOriginsRaw
-      .split(",")
-      .map((o) => o.trim().replace(/\/+$/, ""))
-      .filter(Boolean);
-
-    const defaultSiteUrl = siteUrl.trim().replace(/\/+$/, "");
-    let resolvedOrigin = defaultSiteUrl;
-
-    if (clientOrigin && allowedOrigins.includes(clientOrigin)) {
-      resolvedOrigin = clientOrigin;
-    }
-
+    // Lien de redirection : origine de la requête si elle est autorisée, sinon SITE_URL
+    const resolvedOrigin = origineAutorisee(req) || siteUrl.trim().replace(/\/+$/, "");
     const targetRedirectUrl = `${resolvedOrigin}/set-password`;
 
     // 7. Vérifier si un profil existe déjà avec cet email
-    const { data: existingProfile } = await supabaseAdmin
+    const { data: existingProfile, error: existingError } = await supabaseAdmin
       .from("profils")
       .select("id, ecole_id, role, nom, prenom, actif")
       .eq("email", cleanEmail)
       .maybeSingle();
 
+    if (existingError) {
+      console.error(`${LOG} Recherche de profil existant impossible:`, existingError);
+      return repondre(req, { error: MESSAGE_ERREUR_INTERNE }, 500);
+    }
+
     // Garde-fou rôle : si l'email appartient déjà à un membre du personnel
     if (existingProfile && existingProfile.role !== "parent") {
-      return new Response(
-        JSON.stringify({
-          error: "Cette adresse email ne peut pas être utilisée pour cette invitation. Veuillez vérifier l'adresse saisie ou utiliser une autre adresse.",
-        }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: MESSAGE_ADRESSE_REFUSEE }, 400);
     }
 
     // Garde-fou multi-école : si l'email appartient à un parent d'une AUTRE école (ecole_id différent)
     if (existingProfile && existingProfile.ecole_id && existingProfile.ecole_id !== targetEcoleId) {
-      return new Response(
-        JSON.stringify({
-          error: "Cette adresse email ne peut pas être utilisée pour cette invitation. Veuillez vérifier l'adresse saisie ou utiliser une autre adresse.",
-        }),
-        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: MESSAGE_ADRESSE_REFUSEE }, 409);
     }
 
     // 8. Cas PARENT EXISTANT (même école) : Rattachement de l'enfant sans upsert de profil ni génération de lien
     if (existingProfile) {
-      const { data: existingLink } = await supabaseAdmin
+      const { data: existingLink, error: existingLinkError } = await supabaseAdmin
         .from("parents_eleves")
         .select("id")
         .eq("parent_id", existingProfile.id)
         .eq("eleve_id", eleve_id)
         .maybeSingle();
 
+      if (existingLinkError) {
+        console.error(`${LOG} Recherche de liaison existante impossible:`, existingLinkError);
+        return repondre(req, { error: MESSAGE_ERREUR_INTERNE }, 500);
+      }
+
       if (existingLink) {
-        return new Response(
-          JSON.stringify({
+        return repondre(
+          req,
+          {
             success: true,
             isExistingParent: true,
             alreadyLinked: true,
-            message: `Cet élève est déjà relié au compte parent de ${escapeHtml(existingProfile.prenom || "")} ${escapeHtml(existingProfile.nom || "")}.`,
-          }),
-          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            message: "Cet élève est déjà relié à ce compte parent.",
+          },
+          200,
         );
       }
 
@@ -240,11 +197,8 @@ Deno.serve(async (req: Request) => {
         );
 
       if (linkErr) {
-        console.error("[invite-parent] Erreur création liaison fratrie:", linkErr);
-        return new Response(
-          JSON.stringify({ error: linkErr.message || "Erreur lors de la liaison de l'élève au tuteur." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        console.error(`${LOG} Erreur création liaison fratrie:`, linkErr);
+        return repondre(req, { error: "L'élève n'a pas pu être relié au compte parent. Réessayez plus tard." }, 500);
       }
 
       // Si Resend est configuré, on envoie un email d'information de rattachement (SANS lien magique ni token !)
@@ -300,7 +254,7 @@ Deno.serve(async (req: Request) => {
         `;
 
         try {
-          await fetch("https://api.resend.com/emails", {
+          const siblingRes = await fetch("https://api.resend.com/emails", {
             method: "POST",
             headers: {
               Authorization: `Bearer ${resendApiKey}`,
@@ -313,26 +267,29 @@ Deno.serve(async (req: Request) => {
               html: siblingHtml,
             }),
           });
+          if (!siblingRes.ok) {
+            console.warn(`${LOG} Email fratrie non envoyé:`, siblingRes.status);
+          }
         } catch (resendErr) {
-          console.warn("[invite-parent] Note envoi email fratrie:", resendErr);
+          console.warn(`${LOG} Note envoi email fratrie:`, resendErr);
         }
       }
 
-      return new Response(
-        JSON.stringify({
+      return repondre(
+        req,
+        {
           success: true,
           isExistingParent: true,
           message: "Compte parent existant, enfant rattaché.",
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        },
+        200,
       );
     }
 
     // =========================================================================
     // CAS NOUVEAU PARENT : CRÉATION DE COMPTE + LIAISON + INVITATION
+    // Le lien d'invitation part uniquement par email ; il n'est jamais renvoyé au navigateur.
     // =========================================================================
-    let parentUserId: string;
-    let actionLink: string | null = null;
 
     // Tentative unique : Générer un lien d'invitation (crée l'utilisateur dans auth.users de façon native)
     const { data: inviteLinkData, error: inviteLinkError } = await supabaseAdmin.auth.admin.generateLink({
@@ -350,20 +307,15 @@ Deno.serve(async (req: Request) => {
       },
     });
 
-    // Règle 4 : Si generateLink('invite') échoue, cela signifie que l'utilisateur existe déjà dans auth.users
-    // (ou que l'adresse est invalide). Règle stricte : refus neutre, aucun fallback recovery ou magiclink, aucun lien généré !
+    // Si generateLink('invite') échoue, l'utilisateur existe déjà dans auth.users ou l'adresse est refusée.
+    // Refus neutre, aucun repli recovery ou magiclink, aucun lien généré.
     if (inviteLinkError || !inviteLinkData?.user) {
-      console.warn("[invite-parent] Échec generateLink type 'invite' (compte existant dans auth ou invalide):", inviteLinkError?.message);
-      return new Response(
-        JSON.stringify({
-          error: "Cette adresse email ne peut pas être utilisée pour cette invitation. Veuillez vérifier l'adresse saisie ou utiliser une autre adresse.",
-        }),
-        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      console.warn(`${LOG} Échec generateLink type 'invite':`, inviteLinkError);
+      return repondre(req, { error: MESSAGE_ADRESSE_REFUSEE }, 409);
     }
 
-    parentUserId = inviteLinkData.user.id;
-    actionLink = inviteLinkData.properties?.action_link || null;
+    const parentUserId: string = inviteLinkData.user.id;
+    let actionLink: string | null = inviteLinkData.properties?.action_link || null;
     // Garantir que le paramètre redirect_to dans le lien d'action pointe strictement vers targetRedirectUrl
     if (actionLink) {
       try {
@@ -394,11 +346,8 @@ Deno.serve(async (req: Request) => {
       );
 
     if (profileError) {
-      console.error("[invite-parent] Erreur upsert profil parent:", profileError);
-      return new Response(
-        JSON.stringify({ error: `Erreur lors de l'enregistrement du profil tuteur: ${profileError.message}` }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      console.error(`${LOG} Erreur upsert profil parent:`, profileError);
+      return repondre(req, { error: "Le profil du tuteur n'a pas pu être enregistré. Réessayez plus tard." }, 500);
     }
 
     // Création de la liaison dans public.parents_eleves
@@ -416,18 +365,14 @@ Deno.serve(async (req: Request) => {
       );
 
     if (linkError) {
-      console.error("[invite-parent] Erreur parents_eleves:", linkError);
-      return new Response(
-        JSON.stringify({ error: `Erreur lors du rattachement de l'élève au tuteur: ${linkError.message}` }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      console.error(`${LOG} Erreur parents_eleves:`, linkError);
+      return repondre(req, { error: "L'élève n'a pas pu être relié au compte du tuteur. Réessayez plus tard." }, 500);
     }
 
     // Envoi de l'email via Resend
     let emailSent = false;
-    let emailErrorMsg = null;
 
-    if (resendApiKey) {
+    if (resendApiKey && actionLink) {
       const subject = `Activation de votre Espace Famille EcoSurv : ${nomEcole}`;
       const welcomeHtml = `
         <!DOCTYPE html>
@@ -470,7 +415,7 @@ Deno.serve(async (req: Request) => {
                 Votre Espace Famille vous permet de suivre l'assiduité, les notes, les quittances de paiement et le calendrier des échéances de scolarité en temps réel.
               </p>
               <div class="cta-wrap">
-                <a href="${actionLink}" class="cta-btn">Activer mon Espace Famille</a>
+                <a href="${escapeHtml(actionLink)}" class="cta-btn">Activer mon Espace Famille</a>
               </div>
               <p class="notice">
                 Ce lien sécurisé est personnel, temporaire et à usage unique.
@@ -502,31 +447,35 @@ Deno.serve(async (req: Request) => {
         if (resendRes.ok) {
           emailSent = true;
         } else {
-          const resendErrData = await resendRes.json();
-          emailErrorMsg = resendErrData?.message || "Erreur API Resend";
-          console.warn("[invite-parent] Erreur Resend:", resendErrData);
+          let resendDetail: unknown = null;
+          try {
+            resendDetail = await resendRes.json();
+          } catch {
+            // corps non JSON
+          }
+          console.error(`${LOG} Erreur Resend:`, resendRes.status, resendDetail);
         }
-      } catch (err: any) {
-        emailErrorMsg = err?.message || "Erreur réseau Resend";
+      } catch (err) {
+        console.error(`${LOG} Erreur réseau Resend:`, err);
       }
+    } else {
+      console.error(`${LOG} Email d'invitation non envoyé : RESEND_API_KEY absente ou lien d'invitation manquant.`);
     }
 
-    return new Response(
-      JSON.stringify({
+    return repondre(
+      req,
+      {
         success: true,
         isNewParent: true,
         emailSent: emailSent,
-        emailError: emailErrorMsg,
-        actionLink: allowTestActionLinks ? actionLink : undefined,
-        message: `Compte tuteur créé et rattaché avec succès à ${eleveData.prenom} ${eleveData.nom}.`,
-      }),
-      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        message: emailSent
+          ? `Compte tuteur créé et rattaché avec succès à ${eleveData.prenom} ${eleveData.nom}.`
+          : `Compte tuteur créé et rattaché à ${eleveData.prenom} ${eleveData.nom}, mais l'email d'invitation n'a pas pu être envoyé.`,
+      },
+      200,
     );
-  } catch (err: any) {
-    console.error("[invite-parent] Erreur inattendue:", err);
-    return new Response(
-      JSON.stringify({ error: err?.message || "Erreur interne du serveur." }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+  } catch (err) {
+    console.error(`${LOG} Erreur inattendue:`, err);
+    return repondre(req, { error: MESSAGE_ERREUR_INTERNE }, 500);
   }
 });

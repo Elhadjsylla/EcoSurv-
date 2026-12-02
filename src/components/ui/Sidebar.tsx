@@ -11,12 +11,13 @@ import {
   SlidersHorizontal,
   Clock,
   FileText,
+  CreditCard,
 } from 'lucide-react';
 import { useDeclarationsEnAttenteCount } from '../../hooks/useDeclarationsAbsence';
 import { useAuthStore } from '../../store/useAuthStore';
 import { supabase } from '../../lib/supabase';
 
-export type NavTab = 'dashboard' | 'eleves' | 'declarations_absence' | 'echeances' | 'paiements_attente' | 'relances' | 'rapports' | 'config';
+export type NavTab = 'dashboard' | 'eleves' | 'declarations_absence' | 'echeances' | 'paiements_attente' | 'relances' | 'rapports' | 'config' | 'abonnement';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -118,6 +119,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange, classN
       label: 'SYSTÈME',
       items: [
         { id: 'config', label: t.nav?.settings || 'Configuration', icon: <SlidersHorizontal className="h-4 w-4 shrink-0" /> },
+        { id: 'abonnement', label: 'Abonnement', icon: <CreditCard className="h-4 w-4 shrink-0" /> },
       ],
     },
   ];

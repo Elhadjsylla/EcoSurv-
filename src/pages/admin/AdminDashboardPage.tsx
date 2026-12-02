@@ -121,9 +121,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const pendingEcoles = ecoles.filter((e) => e.statut_activation === 'en_attente').length;
   const suspendedEcoles = ecoles.filter((e) => e.statut_activation === 'suspendue').length;
 
-  const activeAbonnements = ecoles.filter((e) => e.statut_abonnement === 'actif').length;
-  const trialAbonnements = ecoles.filter((e) => e.statut_abonnement === 'essai').length;
-  const expiredAbonnements = ecoles.filter((e) => e.statut_abonnement === 'expire').length;
+  const activeAbonnements = ecoles.filter((e) => e.etat_abonnement === 'actif').length;
+  const trialAbonnements = ecoles.filter((e) => e.etat_abonnement === 'essai').length;
+  const expiredAbonnements = ecoles.filter((e) => e.etat_abonnement === 'expire' || e.etat_abonnement === 'bloque').length;
   const otherAbonnements = totalEcoles - activeAbonnements - trialAbonnements - expiredAbonnements;
 
   const totalUsers = users.length;

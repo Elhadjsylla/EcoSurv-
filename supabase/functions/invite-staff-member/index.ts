@@ -1,11 +1,17 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import {
+  ACCES_REFUSE,
+  classeExiste,
+  emailValide,
+  escapeHtml,
+  origineAutorisee,
+  repondre,
+  repondrePreVol,
+  verifierAppelant,
+} from "../_shared/securite.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+const LOG = "[invite-staff-member]";
 
 interface InviteStaffRequest {
   nom: string;
@@ -14,33 +20,21 @@ interface InviteStaffRequest {
   telephone?: string;
   role: "enseignant" | "caissier";
   classe_assignee?: string;
-  redirect_to?: string;
 }
 
 // Expéditeur : variable d'environnement RESEND_FROM, avec le domaine de test Resend seulement si elle est absente.
 const RESEND_FROM = (Deno.env.get("RESEND_FROM") || "").trim() || "EcoSurv <onboarding@resend.dev>";
 
-function escapeHtml(str: string | null | undefined): string {
-  if (!str) return "";
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
+const MESSAGE_ERREUR_INTERNE = "Erreur interne du serveur. Réessayez plus tard.";
 
 Deno.serve(async (req: Request) => {
   // 1. Gestion pré-vol CORS
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return repondrePreVol(req);
   }
 
   if (req.method !== "POST") {
-    return new Response(
-      JSON.stringify({ error: "Méthode non autorisée" }),
-      { status: 405, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    return repondre(req, { error: "Méthode non autorisée" }, 405);
   }
 
   try {
@@ -49,141 +43,91 @@ Deno.serve(async (req: Request) => {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
     const siteUrl = Deno.env.get("SITE_URL");
-    const allowTestActionLinks = Deno.env.get("ALLOW_TEST_ACTION_LINKS") === "true";
 
-    if (!supabaseUrl || !serviceRoleKey) {
-      console.error("[invite-staff-member] Configuration Supabase manquante.");
-      return new Response(
-        JSON.stringify({ error: "Configuration serveur Supabase incomplète." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (!supabaseUrl || !serviceRoleKey || !siteUrl?.trim() || !resendApiKey) {
+      console.error(`${LOG} Configuration serveur incomplète (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SITE_URL ou RESEND_API_KEY).`);
+      return repondre(req, { error: "Service temporairement indisponible." }, 500);
     }
 
-    if (!siteUrl?.trim()) {
-      console.error("[invite-staff-member] Configuration serveur manquante: SITE_URL non configuré.");
-      return new Response(
-        JSON.stringify({ error: "Configuration serveur incomplète : la variable d'environnement SITE_URL est requise." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    if (!resendApiKey) {
-      console.error("[invite-staff-member] RESEND_API_KEY non configurée dans les secrets Supabase.");
-      return new Response(
-        JSON.stringify({ error: "Service d'envoi d'emails non configuré côté serveur." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // 3. Vérification de l'authentification et du rôle de l'appelant (seul un DIRECTEUR peut inviter)
+    // 3. Authentification, rôle, compte actif et école active (seul un DIRECTEUR peut inviter)
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) {
-      return new Response(
-        JSON.stringify({ error: "Session non fournie. Veuillez vous reconnecter." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: "Session non fournie. Veuillez vous reconnecter." }, 401);
     }
 
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
-    const token = authHeader.replace("Bearer ", "").trim();
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     const { data: { user: callerUser }, error: userError } = await supabaseAdmin.auth.getUser(token);
 
     if (userError || !callerUser) {
-      return new Response(
-        JSON.stringify({ error: "Session expirée ou non autorisée." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: "Session expirée ou non autorisée." }, 401);
     }
 
-    // Récupérer le profil du directeur appelant
-    const { data: callerProfile, error: callerProfileError } = await supabaseAdmin
-      .from("profils")
-      .select("id, ecole_id, role, nom, prenom")
-      .eq("id", callerUser.id)
-      .maybeSingle();
-
-    if (callerProfileError || !callerProfile || callerProfile.role !== "directeur" || !callerProfile.ecole_id) {
-      return new Response(
-        JSON.stringify({ error: "Action réservée à la direction de l'établissement." }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    const callerProfile = await verifierAppelant(supabaseAdmin, callerUser.id, ["directeur"], LOG);
+    if (!callerProfile || !callerProfile.ecole_id) {
+      return repondre(req, { error: ACCES_REFUSE }, 403);
     }
+    const ecoleId = callerProfile.ecole_id;
 
     // Récupérer le nom de l'école
     const { data: ecoleData } = await supabaseAdmin
       .from("ecoles")
       .select("nom, ville")
-      .eq("id", callerProfile.ecole_id)
+      .eq("id", ecoleId)
       .maybeSingle();
 
     const nomEcole = ecoleData?.nom || "Votre établissement scolaire";
     const directeurNomComplet = `${callerProfile.prenom || ""} ${callerProfile.nom || ""}`.trim() || "La Direction";
 
     // 4. Lecture et validation du corps de la requête
-    const payload = (await req.json()) as InviteStaffRequest;
-    const { nom, prenom, email, telephone, role, classe_assignee, redirect_to } = payload;
+    let payload: InviteStaffRequest;
+    try {
+      payload = (await req.json()) as InviteStaffRequest;
+    } catch {
+      return repondre(req, { error: "Requête invalide." }, 400);
+    }
+    const { nom, prenom, email, telephone, role, classe_assignee } = payload ?? ({} as InviteStaffRequest);
 
-    if (!nom?.trim() || !prenom?.trim() || !email?.trim() || !email.includes("@")) {
-      return new Response(
-        JSON.stringify({ error: "Nom, prénom et email valide sont obligatoires." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+
+    if (typeof nom !== "string" || !nom.trim() || typeof prenom !== "string" || !prenom.trim() || !emailValide(cleanEmail)) {
+      return repondre(req, { error: "Nom, prénom et email valide sont obligatoires." }, 400);
     }
 
     if (role !== "enseignant" && role !== "caissier") {
-      return new Response(
-        JSON.stringify({ error: "Le rôle doit être 'enseignant' ou 'caissier'." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: "Le rôle doit être 'enseignant' ou 'caissier'." }, 400);
     }
 
-    const cleanEmail = email.trim().toLowerCase();
     const cleanNom = nom.trim().toUpperCase();
     const cleanPrenom = prenom.trim();
-    const cleanTelephone = telephone?.trim() || "";
+    const cleanTelephone = typeof telephone === "string" ? telephone.trim() : "";
+
+    // La classe n'a de sens que pour un enseignant ; elle doit exister dans les classes de l'école.
+    const cleanClasse = role === "enseignant" && typeof classe_assignee === "string" ? classe_assignee.trim() : "";
+    if (cleanClasse && !(await classeExiste(supabaseAdmin, ecoleId, cleanClasse, LOG))) {
+      return repondre(req, { error: "Cette classe n'existe pas dans votre établissement." }, 400);
+    }
 
     // 5. Vérifier si un profil existe déjà pour cet email
-    const { data: existingProfile } = await supabaseAdmin
+    const { data: existingProfile, error: existingError } = await supabaseAdmin
       .from("profils")
-      .select("id, email, ecole_id, role, actif")
+      .select("id")
       .eq("email", cleanEmail)
       .maybeSingle();
 
+    if (existingError) {
+      console.error(`${LOG} Recherche de profil existant impossible:`, existingError);
+      return repondre(req, { error: MESSAGE_ERREUR_INTERNE }, 500);
+    }
+
     if (existingProfile) {
-      return new Response(
-        JSON.stringify({
-          error: "Cette adresse email ne peut pas être utilisée pour cette invitation. Veuillez vérifier l'adresse saisie."
-        }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return repondre(req, { error: "Cette adresse email ne peut pas être utilisée pour cette invitation. Veuillez vérifier l'adresse saisie." }, 400);
     }
 
-    // 6. Détermination stricte de targetRedirectUrl via ALLOWED_ORIGINS et SITE_URL
-    const rawOrigin = (req.headers.get("origin") || "").trim();
-    let clientOrigin = "";
-    if (rawOrigin) {
-      try {
-        clientOrigin = new URL(rawOrigin).origin;
-      } catch {
-        clientOrigin = rawOrigin.replace(/\/+$/, "");
-      }
-    }
-
-    const allowedOriginsRaw = Deno.env.get("ALLOWED_ORIGINS") || "";
-    const allowedOrigins = allowedOriginsRaw
-      .split(",")
-      .map((o) => o.trim().replace(/\/+$/, ""))
-      .filter(Boolean);
-
-    const defaultSiteUrl = siteUrl.trim().replace(/\/+$/, "");
-    let resolvedOrigin = defaultSiteUrl;
-
-    if (clientOrigin && allowedOrigins.includes(clientOrigin)) {
-      resolvedOrigin = clientOrigin;
-    }
-
+    // 6. Lien de redirection : origine de la requête si elle est autorisée, sinon SITE_URL
+    const resolvedOrigin = origineAutorisee(req) || siteUrl.trim().replace(/\/+$/, "");
     const targetRedirectUrl = `${resolvedOrigin}/set-password`;
-    
+
     const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
       type: "invite",
       email: cleanEmail,
@@ -193,29 +137,24 @@ Deno.serve(async (req: Request) => {
           nom: cleanNom,
           prenom: cleanPrenom,
           role: role,
-          ecole_id: callerProfile.ecole_id,
+          ecole_id: ecoleId,
         },
       },
     });
 
-    if (linkError || !linkData?.properties?.action_link) {
-      console.error("[invite-staff-member] Erreur generateLink:", linkError);
-      return new Response(
-        JSON.stringify({ error: linkError?.message || "Impossible de générer le lien d'invitation sécurisé." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (linkError || !linkData?.properties?.action_link || !linkData?.user?.id) {
+      console.error(`${LOG} Erreur generateLink:`, linkError);
+      return repondre(req, { error: "L'invitation n'a pas pu être créée. Vérifiez l'adresse saisie ou réessayez plus tard." }, 500);
     }
 
-    let actionLink = linkData.properties.action_link;
-    const newUserId = linkData.user.id;
-    if (actionLink) {
-      try {
-        const parsedLink = new URL(actionLink);
-        parsedLink.searchParams.set("redirect_to", targetRedirectUrl);
-        actionLink = parsedLink.toString();
-      } catch {
-        actionLink = actionLink.replace(/redirect_to=[^&]+/, `redirect_to=${encodeURIComponent(targetRedirectUrl)}`);
-      }
+    let actionLink: string = linkData.properties.action_link;
+    const newUserId: string = linkData.user.id;
+    try {
+      const parsedLink = new URL(actionLink);
+      parsedLink.searchParams.set("redirect_to", targetRedirectUrl);
+      actionLink = parsedLink.toString();
+    } catch {
+      actionLink = actionLink.replace(/redirect_to=[^&]+/, `redirect_to=${encodeURIComponent(targetRedirectUrl)}`);
     }
 
     // 7. Enregistrement / mise à jour du profil dans public.profils.
@@ -225,7 +164,7 @@ Deno.serve(async (req: Request) => {
       .from("profils")
       .upsert({
         id: newUserId,
-        ecole_id: callerProfile.ecole_id,
+        ecole_id: ecoleId,
         role: role,
         nom: cleanNom,
         prenom: cleanPrenom,
@@ -235,21 +174,17 @@ Deno.serve(async (req: Request) => {
       });
 
     if (profileUpsertError) {
-      console.error("[invite-staff-member] Erreur upsert profil:", profileUpsertError);
-      return new Response(
-        JSON.stringify({ error: "Erreur lors de l'enregistrement du profil du personnel." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      console.error(`${LOG} Erreur upsert profil:`, profileUpsertError);
+      return repondre(req, { error: "Erreur lors de l'enregistrement du profil du personnel." }, 500);
     }
 
     // 8. Si enseignant et classe spécifiée, créer l'affectation dans affectations_enseignants
-    if (role === "enseignant" && classe_assignee?.trim()) {
-      const cleanClasse = classe_assignee.trim();
+    if (cleanClasse) {
       const { error: affectationError } = await supabaseAdmin
         .from("affectations_enseignants")
         .upsert(
           {
-            ecole_id: callerProfile.ecole_id,
+            ecole_id: ecoleId,
             enseignant_id: newUserId,
             classe: cleanClasse,
           },
@@ -257,11 +192,11 @@ Deno.serve(async (req: Request) => {
         );
 
       if (affectationError) {
-        console.warn("[invite-staff-member] Note affectation classe:", affectationError.message);
+        console.warn(`${LOG} Note affectation classe:`, affectationError);
       }
     }
 
-    // 9. Envoi de l'email d'invitation avec Resend
+    // 9. Envoi de l'email d'invitation avec Resend (le lien n'est jamais renvoyé au navigateur)
     const roleLabel = role === "enseignant" ? "Enseignant(e)" : "Caissier(ère)";
     const subject = `Invitation à rejoindre l'espace ${roleLabel} : ${nomEcole}`;
 
@@ -310,10 +245,10 @@ Deno.serve(async (req: Request) => {
                 <span class="info-label">Rôle attribué :</span>
                 <span class="info-value">${escapeHtml(roleLabel)}</span>
               </div>
-              ${classe_assignee ? `
+              ${cleanClasse ? `
               <div class="info-row">
                 <span class="info-label">Classe assignée :</span>
-                <span class="info-value">${escapeHtml(classe_assignee)}</span>
+                <span class="info-value">${escapeHtml(cleanClasse)}</span>
               </div>` : ''}
               <div class="info-row">
                 <span class="info-label">Identifiant de connexion :</span>
@@ -321,7 +256,7 @@ Deno.serve(async (req: Request) => {
               </div>
             </div>
             <div class="cta-wrap">
-              <a href="${actionLink}" class="cta-btn">Activer mon compte & Définir mon mot de passe</a>
+              <a href="${escapeHtml(actionLink)}" class="cta-btn">Activer mon compte & Définir mon mot de passe</a>
             </div>
             <p class="notice">
               Ce lien d'invitation est sécurisé, personnel et à usage unique. Il expirera automatiquement après son utilisation.
@@ -349,42 +284,37 @@ Deno.serve(async (req: Request) => {
       }),
     });
 
-    const resendData = await resendResponse.json();
-
     if (!resendResponse.ok) {
-      console.error("[invite-staff-member] Erreur Resend API:", resendData);
-      const isDomainTestingLimitation =
-        resendData.message &&
-        resendData.message.toLowerCase().includes("you can only send testing emails");
-
-      return new Response(
-        JSON.stringify({
+      let resendDetail: unknown = null;
+      try {
+        resendDetail = await resendResponse.json();
+      } catch {
+        // corps non JSON
+      }
+      console.error(`${LOG} Erreur Resend API:`, resendResponse.status, resendDetail);
+      return repondre(
+        req,
+        {
           success: false,
           memberId: newUserId,
-          error: isDomainTestingLimitation
-            ? "Mode test Resend : l'email d'invitation n'a pu être délivré qu'à l'adresse autorisée sur votre domaine d'envoi."
-            : resendData.message || "Échec de l'envoi de l'email d'invitation.",
-          actionLink: allowTestActionLinks ? actionLink : undefined,
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          error: "Le compte a été créé, mais l'email d'invitation n'a pas pu être envoyé. Réessayez plus tard.",
+        },
+        200,
       );
     }
 
-    return new Response(
-      JSON.stringify({
+    return repondre(
+      req,
+      {
         success: true,
         memberId: newUserId,
         email: cleanEmail,
         message: `Invitation envoyée avec succès à ${cleanPrenom} ${cleanNom}.`,
-        actionLink: allowTestActionLinks ? actionLink : undefined,
-      }),
-      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      },
+      200,
     );
-  } catch (err: any) {
-    console.error("[invite-staff-member] Erreur inattendue:", err);
-    return new Response(
-      JSON.stringify({ error: err?.message || "Erreur interne du serveur lors du traitement de l'invitation." }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+  } catch (err) {
+    console.error(`${LOG} Erreur inattendue:`, err);
+    return repondre(req, { error: MESSAGE_ERREUR_INTERNE }, 500);
   }
 });
