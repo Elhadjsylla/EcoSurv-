@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { logAuditEvent } from '../../lib/auditLogger';
+import type { EtatAbonnement } from '../../lib/abonnement';
+import { EtatAbonnementPill } from '../../components/admin/EtatAbonnementPill';
 import {
   ADMIN_EASE,
   AdminCard,
@@ -29,7 +31,16 @@ export interface AdminEcoleItem {
   telephone?: string | null;
   email?: string | null;
   statut_activation: 'active' | 'en_attente' | 'suspendue';
-  statut_abonnement: 'essai' | 'actif' | 'expire';
+  /** Statut d'abonnement STOCKÉ (essai, actif, offert, suspendu, annule) : « expiré » n'y figure jamais. Pour l'affichage, utiliser etat_abonnement. */
+  statut_abonnement: string;
+  /** État CALCULÉ à la lecture par abonnements_ecoles() : essai, actif, offert, expiré, bloqué. Absent tant qu'il n'est pas chargé. */
+  etat_abonnement?: EtatAbonnement;
+  palier_code?: string | null;
+  essai_fin?: string | null;
+  periode_fin?: string | null;
+  offert_jusqu?: string | null;
+  eleves_actifs?: number;
+  declaration_en_attente?: boolean;
   created_at?: string;
   directeur_nom?: string;
   directeur_email?: string;
@@ -281,9 +292,7 @@ export const AdminEcolesPage: React.FC<AdminEcolesPageProps> = ({
                     </td>
 
                     <td className="px-4 py-4">
-                      <span className="inline-flex items-center text-[11px] font-semibold capitalize text-slate-600 dark:text-slate-400">
-                        {ecole.statut_abonnement}
-                      </span>
+                      <EtatAbonnementPill etat={ecole.etat_abonnement} />
                     </td>
 
                     <td className="px-4 py-4 text-right">

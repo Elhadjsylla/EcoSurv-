@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Clock,
   AlertCircle,
+  CreditCard,
 } from 'lucide-react';
 import { ToastNotification } from '../../components/ui/ToastNotification';
 
@@ -85,6 +86,7 @@ export const AdminAuditPage: React.FC = () => {
       else if (typeFilter === 'school') matchType = log.action_type.startsWith('school.');
       else if (typeFilter === 'user') matchType = log.action_type.startsWith('user.');
       else if (typeFilter === 'security') matchType = log.action_type.startsWith('security.');
+      else if (typeFilter === 'subscription') matchType = log.action_type.startsWith('subscription.');
 
       // 3. Date filter
       let matchDate = true;
@@ -129,6 +131,14 @@ export const AdminAuditPage: React.FC = () => {
       return (
         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
           <Building2 className="h-3 w-3" />
+          {type}
+        </span>
+      );
+    }
+    if (type.startsWith('subscription.')) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+          <CreditCard className="h-3 w-3" />
           {type}
         </span>
       );
@@ -308,6 +318,7 @@ export const AdminAuditPage: React.FC = () => {
             <option value="school">Écoles (school.*)</option>
             <option value="user">Utilisateurs (user.*)</option>
             <option value="security">Sécurité (security.*)</option>
+            <option value="subscription">Abonnements (subscription.*)</option>
           </select>
 
           {/* Date filter */}

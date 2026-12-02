@@ -12,6 +12,7 @@ import {
 import { AdminEcoleItem } from '../../pages/admin/AdminEcolesPage';
 import { AdminUserRow } from '../../pages/admin/AdminUsersPage';
 import { ADMIN_EASE, AdminCard, CardTitle, FOCUS_RING, STATUS_PILL } from './adminUi';
+import { EtatAbonnementPill } from './EtatAbonnementPill';
 
 interface SchoolComparisonTableProps {
   ecoles: AdminEcoleItem[];
@@ -102,29 +103,6 @@ export const SchoolComparisonTable: React.FC<SchoolComparisonTableProps> = ({
           <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-bold ${STATUS_PILL.bad}`}>
             <AlertTriangle className="h-3 w-3" />
             Suspendue
-          </span>
-        );
-    }
-  };
-
-  const getAbonnementBadge = (statut: string) => {
-    switch (statut) {
-      case 'actif':
-        return (
-          <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${STATUS_PILL.info}`}>
-            Actif
-          </span>
-        );
-      case 'essai':
-        return (
-          <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${STATUS_PILL.wait}`}>
-            Essai
-          </span>
-        );
-      default:
-        return (
-          <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${STATUS_PILL.neutral}`}>
-            Expiré
           </span>
         );
     }
@@ -227,7 +205,7 @@ export const SchoolComparisonTable: React.FC<SchoolComparisonTableProps> = ({
                     </td>
 
                     <td className="px-3 py-3">{getStatusBadge(ecole.statut_activation)}</td>
-                    <td className="px-3 py-3">{getAbonnementBadge(ecole.statut_abonnement)}</td>
+                    <td className="px-3 py-3"><EtatAbonnementPill etat={ecole.etat_abonnement} /></td>
 
                     <td className="px-3 py-3">
                       <div className="flex items-center gap-2">

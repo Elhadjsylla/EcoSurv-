@@ -48,19 +48,19 @@ export const SchoolDistributionDonut: React.FC<SchoolDistributionDonutProps> = (
     {
       id: 'actif',
       label: 'Abonnements actifs',
-      count: ecoles.filter((e) => e.statut_abonnement === 'actif').length,
+      count: ecoles.filter((e) => e.etat_abonnement === 'actif').length,
       color: '#1D4ED8',
     },
     {
       id: 'essai',
       label: 'En essai',
-      count: ecoles.filter((e) => e.statut_abonnement === 'essai').length,
+      count: ecoles.filter((e) => e.etat_abonnement === 'essai').length,
       color: '#f59e0b',
     },
     {
       id: 'expire',
-      label: 'Abonnements expirés',
-      count: ecoles.filter((e) => e.statut_abonnement === 'expire').length,
+      label: 'Abonnements expirés ou bloqués',
+      count: ecoles.filter((e) => e.etat_abonnement === 'expire' || e.etat_abonnement === 'bloque').length,
       color: '#94a3b8',
     },
   ];
