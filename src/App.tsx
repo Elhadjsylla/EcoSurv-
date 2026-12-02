@@ -35,6 +35,11 @@ import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { PendingActivationScreen } from './pages/PendingActivationScreen';
+import { AbonnementPage } from './pages/AbonnementPage';
+import { AbonnementExpireScreen } from './components/abonnement/AbonnementExpireScreen';
+import { useAbonnementSync } from './hooks/useAbonnementSync';
+import { useAbonnementStore } from './store/useAbonnementStore';
+import { accesCoupe } from './lib/abonnement';
 import { SuperAdminConsole } from './pages/admin/SuperAdminConsole';
 import { SetPasswordPage } from './pages/SetPasswordPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
@@ -90,6 +95,12 @@ export function AppContent() {
   const authProfile = useAuthStore((s) => s.profile);
   const isRealAccount = Boolean(authProfile?.ecole_id && authProfile.ecole_id !== 'ecole-demo');
   const allowSimulation = authProfile?.role === 'directeur' && isRoleSimulatorAllowed(isRealAccount);
+
+  // État d'abonnement : lu sans bloquer l'affichage, puis tenu à jour (retour sur l'onglet, toutes les 5 minutes).
+  // Il ne dépend que de mon_abonnement() : l'interface se comporte pareil avant et après le blocage côté base.
+  useAbonnementSync();
+  const abonnement = useAbonnementStore((s) => s.abonnement);
+  const abonnementCoupe = Boolean(authProfile && authProfile.role !== 'super_admin' && accesCoupe(abonnement));
 
   // État propre au portail Directeur
   const [elevesStatutFilter, setElevesStatutFilter] = useState<string>('all');
@@ -230,6 +241,12 @@ export function AppContent() {
         // Profil actif
         useAuthStore.getState().setUser(session.user);
         useAuthStore.getState().setProfile(profile as UserProfile);
+
+        // État d'abonnement : lecture en arrière-plan, sans bloquer le chargement. Il ne dépend que de mon_abonnement()
+        // (lisible même quand l'accès aux données est coupé), jamais du rôle calculé par la base.
+        if (profile.role !== 'super_admin' && profile.ecole_id) {
+          void useAbonnementStore.getState().refresh({ force: true });
+        }
 
         // Charger l'école
         if (profile.ecole_id) {
@@ -539,6 +556,13 @@ export function AppContent() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [navigate, setViewMode]);
 
+  // Abonnement expiré ou suspendu : le directeur est ramené sur la page Abonnement (une seule fois par changement
+  // d'écran, sans boucle : la page est déjà l'écran courant ensuite). Les autres rôles voient l'écran d'expiration.
+  useEffect(() => {
+    if (!abonnementCoupe || authProfile?.role !== 'directeur' || viewMode !== 'app') return;
+    if (currentRoute !== 'abonnement') navigate('abonnement');
+  }, [abonnementCoupe, authProfile?.role, viewMode, currentRoute, navigate]);
+
   // Sécurité et cloisonnement :
   // - Si le simulateur n'est pas autorisé pour ce compte, le portail DOIT rester strictement égal au rôle d'origine.
   useEffect(() => {
@@ -647,6 +671,8 @@ export function AppContent() {
         return <RapportsPage />;
       case 'config':
         return <ConfigPage />;
+      case 'abonnement':
+        return <AbonnementPage />;
       default:
         return <DirectorDashboard onNavigateToEleves={handleNavigateToElevesWithFilter} />;
     }
@@ -855,6 +881,36 @@ export function AppContent() {
   // Pour un profil caissier, enseignant ou parent, le portail visible ne peut JAMAIS dépasser ce que ce rôle autorise.
   const realUserRole = (authProfile && authProfile.role !== 'super_admin') ? (authProfile.role as PortalRole) : userRole;
   const effectiveRole: PortalRole = (realUserRole !== 'directeur') ? realUserRole : currentRole;
+
+  // Abonnement expiré ou suspendu.
+  if (abonnementCoupe) {
+    if (realUserRole !== 'directeur') {
+      return (
+        <div key="abonnement-expire" className="animate-page-enter">
+          <AbonnementExpireScreen />
+        </div>
+      );
+    }
+    // Directeur : uniquement la page Abonnement (sans barre latérale), avec le menu de profil pour se déconnecter.
+    return (
+      <div key="abonnement-directeur" className="flex h-screen overflow-hidden bg-slate-50 dark:bg-slate-950 font-['Plus_Jakarta_Sans',sans-serif] text-slate-900 dark:text-slate-100 antialiased animate-page-enter">
+        {renderNotice()}
+        <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+          <Header
+            currentRole="directeur"
+            onNavigateTab={() => {}}
+            onReturnToLanding={() => setViewMode('landing')}
+            hideNavigation
+          />
+          <main className="flex-1 overflow-y-auto overflow-x-hidden">
+            <ErrorBoundary name="Abonnement">
+              <AbonnementPage />
+            </ErrorBoundary>
+          </main>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div key="app-view" className="flex h-screen overflow-hidden bg-slate-50 dark:bg-slate-950 font-['Plus_Jakarta_Sans',sans-serif] text-slate-900 dark:text-slate-100 antialiased animate-page-enter">

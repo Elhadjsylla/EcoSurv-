@@ -27,6 +27,7 @@ export const ROUTE_TO_PATH: Record<string, string> = {
   relances: '/relances',
   rapports: '/rapports',
   config: '/configuration',
+  abonnement: '/abonnement',
 
   // Portail Enseignant
   teacher_dashboard: '/enseignant/dashboard',
@@ -72,6 +73,7 @@ export function parsePath(pathname: string): RouteMatch {
   if (clean === '/relances') return { viewMode: 'app', portal: 'directeur', route: 'relances' };
   if (clean === '/rapports') return { viewMode: 'app', portal: 'directeur', route: 'rapports' };
   if (clean === '/configuration' || clean === '/config') return { viewMode: 'app', portal: 'directeur', route: 'config' };
+  if (clean === '/abonnement') return { viewMode: 'app', portal: 'directeur', route: 'abonnement' };
 
   // Routes Enseignant
   if (clean === '/enseignant' || clean === '/enseignant/dashboard') return { viewMode: 'app', portal: 'enseignant', route: 'teacher_dashboard' };

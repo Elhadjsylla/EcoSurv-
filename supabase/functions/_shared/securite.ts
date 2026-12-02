@@ -67,8 +67,11 @@ export interface ProfilAppelant {
 
 /**
  * Vérifie que l'appelant a un profil actif, un rôle autorisé et, s'il est rattaché à une école,
- * que cette école a statut_activation = 'active'. Le super_admin n'a pas d'école : seul son profil
+ * que l'accès de cette école est autorisé par la fonction SQL ecole_acces_autorise (école activée ET
+ * abonnement en cours : essai, période payée ou offerte). Le super_admin n'a pas d'école : seul son profil
  * actif est exigé. Retourne le profil, ou null si l'accès doit être refusé (le détail part dans les logs).
+ * Prérequis : migration M2 de l'abonnement appliquée. Sans elle, la fonction SQL est absente, l'appel échoue
+ * et l'accès est refusé pour tout le monde sauf le super_admin (refus par défaut).
  */
 export async function verifierAppelant(
   // deno-lint-ignore no-explicit-any
@@ -99,14 +102,12 @@ export async function verifierAppelant(
     return null;
   }
 
-  const { data: ecole, error: ecoleError } = await supabaseAdmin
-    .from("ecoles")
-    .select("statut_activation")
-    .eq("id", profil.ecole_id)
-    .maybeSingle();
+  const { data: acces, error: ecoleError } = await supabaseAdmin.rpc("ecole_acces_autorise", {
+    p_ecole_id: profil.ecole_id,
+  });
 
-  if (ecoleError || !ecole || ecole.statut_activation !== "active") {
-    console.error(`${prefixeLog} École de l'appelant introuvable ou non active.`, profil.ecole_id, ecoleError);
+  if (ecoleError || acces !== true) {
+    console.error(`${prefixeLog} Accès de l'école refusé (introuvable, non active ou abonnement échu).`, profil.ecole_id, ecoleError);
     return null;
   }
   return profil as ProfilAppelant;

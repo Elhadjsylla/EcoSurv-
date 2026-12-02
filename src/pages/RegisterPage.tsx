@@ -336,9 +336,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   const TRANCHE_OPTIONS = [
     { value: '', label: "Sélectionnez une tranche d'élèves" },
     { value: 'moins_150', label: 'Moins de 150 élèves' },
-    { value: '150_350', label: '150 à 350 élèves' },
-    { value: '350_700', label: '350 à 700 élèves' },
-    { value: 'plus_700', label: 'Plus de 700 élèves' },
+    { value: '150_500', label: 'De 150 à 500 élèves' },
+    { value: 'plus_500', label: 'Plus de 500 élèves' },
   ];
 
   return (

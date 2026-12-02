@@ -248,6 +248,15 @@
       ]
     },
     {
+      "source": "/abonnement",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
       "source": "/declarations-absence",
       "headers": [
         {
